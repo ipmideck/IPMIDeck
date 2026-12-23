@@ -24,7 +24,7 @@ _MAX_TRACKED_COMMANDS = 512
 def _note_command(server_id: str, now: float) -> None:
     """Record a command against a server that is known to exist."""
     if server_id not in _last_command and len(_last_command) >= _MAX_TRACKED_COMMANDS:
-        for stale in [s for s, t in _last_command.items() if now - t >= RATE_LIMIT_SECONDS]:
+        for stale in [s for s, at in _last_command.items() if now - at >= RATE_LIMIT_SECONDS]:
             del _last_command[stale]
     _last_command[server_id] = now
 
