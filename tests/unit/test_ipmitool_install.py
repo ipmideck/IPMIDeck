@@ -467,13 +467,14 @@ def test_the_msi_is_unpacked_without_installing_or_any_prompt(tmp_path, monkeypa
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(ipmitool.subprocess, "run", fake_run)
-    monkeypatch.setenv("SystemRoot", "C:\\Windows")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    msiexec = tmp_path / "System32" / "msiexec.exe"
     msi, target, log = tmp_path / "a.msi", tmp_path / "out dir", tmp_path / "m.log"
     assert ipmitool._unpack_msi(msi, target, log) == 0
     command, kwargs = seen[0]
     # One string, so the quotes sit around the TARGETDIR value, as msiexec wants them.
     assert isinstance(command, str)
-    assert command.startswith('"C:\\Windows\\System32\\msiexec.exe" /a "')
+    assert command.startswith(f'"{msiexec}" /a "{msi}" ')
     assert f'TARGETDIR="{target}"' in command
     assert "/qn" in command and "/i " not in command
     assert kwargs["stdin"] is ipmitool.subprocess.DEVNULL
