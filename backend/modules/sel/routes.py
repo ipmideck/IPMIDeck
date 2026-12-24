@@ -9,8 +9,12 @@ import json
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 
+from backend.core.csv_export import csv_safe, safe_filename_part
 from backend.core.i18n import get_lang, t
+from backend.core.ipmitool import ipmi_failure
 from backend.modules import get_ctx
+from backend.modules.sel import cache
+from backend.modules.sel.tasks import set_bookmark
 
 router = APIRouter()
 
@@ -38,10 +42,21 @@ async def get_sel(
     params.append(limit)
 
     rows = await ctx.db.fetchall(
-        f"SELECT * FROM sel_cache WHERE {where} ORDER BY timestamp DESC LIMIT ?",
+        f"SELECT * FROM sel_cache WHERE {where} ORDER BY id DESC LIMIT ?",
         tuple(params),
     )
-    return {"server_id": server_id, "events": rows, "total": len(rows)}
+    counts = await ctx.db.fetchall(
+        "SELECT severity, COUNT(*) AS n FROM sel_cache WHERE server_id = ? GROUP BY severity",
+        (server_id,),
+    )
+    return {
+        "server_id": server_id,
+        "events": rows,
+        "total": len(rows),
+        # Whole log, whatever the filters and the limit above.
+        "counts": {r["severity"]: r["n"] for r in counts},
+        "read_at": cache.last_read(server_id),
+    }
 
 
 @router.get("/{server_id}/info")
@@ -63,7 +78,7 @@ async def get_sel_info(server_id: str, lang: str = Depends(get_lang)):
         )
         return {"server_id": server_id, "info": info}
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, **ipmi_failure(e, lang)}
 
 
 @router.post("/{server_id}/refresh")
@@ -84,23 +99,10 @@ async def refresh_sel(server_id: str, lang: str = Depends(get_lang)):
         events = await ctx.ipmi.get_sel(
             server["host"], decrypt(server["username_enc"], key), decrypt(server["password_enc"], key)
         )
-
-        # Clear old cache for this server
-        await ctx.db.execute("DELETE FROM sel_cache WHERE server_id = ?", (server_id,))
-
-        # Insert new events
-        for ev in events:
-            await ctx.db.execute(
-                "INSERT INTO sel_cache (server_id, event_id, timestamp, sensor_name, event_type, description, severity) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (server_id, ev.get("event_id"), ev.get("timestamp"), ev.get("sensor_name"),
-                 ev.get("event_type"), ev.get("description"), ev.get("severity")),
-            )
-        await ctx.db.commit()
-
+        await cache.store_events(ctx.db, server_id, events)
         return {"success": True, "count": len(events)}
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, **ipmi_failure(e, lang)}
 
 
 @router.post("/{server_id}/clear")
@@ -122,6 +124,8 @@ async def clear_sel(server_id: str, lang: str = Depends(get_lang)):
         )
         await ctx.db.execute("DELETE FROM sel_cache WHERE server_id = ?", (server_id,))
         await ctx.db.commit()
+        # The next event starts again from number 1, and has to be announced.
+        await set_bookmark(server_id, 0)
 
         await ctx.db.execute(
             "INSERT INTO command_log (server_id, command_type, command_detail, result) VALUES (?, ?, ?, ?)",
@@ -131,7 +135,7 @@ async def clear_sel(server_id: str, lang: str = Depends(get_lang)):
 
         return {"success": True}
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, **ipmi_failure(e, lang)}
 
 
 @router.get("/{server_id}/export")
@@ -140,24 +144,31 @@ async def export_sel(server_id: str, format: str = Query("csv", regex="^(csv|jso
 
     rows = await ctx.db.fetchall(
         "SELECT event_id, timestamp, sensor_name, event_type, description, severity "
-        "FROM sel_cache WHERE server_id = ? ORDER BY timestamp DESC",
+        "FROM sel_cache WHERE server_id = ? ORDER BY id DESC",
         (server_id,),
     )
+
+    # The server id is echoed into the Content-Disposition header; reduce it to characters
+    # that cannot break out of the filename and steer the header.
+    safe_id = safe_filename_part(server_id[:8])
 
     if format == "json":
         return StreamingResponse(
             io.BytesIO(json.dumps(rows, indent=2).encode()),
             media_type="application/json",
-            headers={"Content-Disposition": f"attachment; filename=sel_{server_id[:8]}.json"},
+            headers={"Content-Disposition": f"attachment; filename=sel_{safe_id}.json"},
         )
 
     # CSV
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=["event_id", "timestamp", "sensor_name", "event_type", "description", "severity"])
     writer.writeheader()
-    writer.writerows(rows)
+    # Event descriptions and sensor names are reproduced verbatim from the BMC's own event
+    # log, so their content is not under this application's control and must not be able to
+    # execute when the export is opened in a spreadsheet.
+    writer.writerows({k: csv_safe(v) for k, v in row.items()} for row in rows)
     return StreamingResponse(
         io.BytesIO(output.getvalue().encode()),
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=sel_{server_id[:8]}.csv"},
+        headers={"Content-Disposition": f"attachment; filename=sel_{safe_id}.csv"},
     )

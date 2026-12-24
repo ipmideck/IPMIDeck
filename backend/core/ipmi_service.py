@@ -6,10 +6,69 @@ import asyncio
 import logging
 import os
 import re
+import tempfile
+import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+
+from backend.core.ipmitool import (
+    IpmitoolMissingError,
+    report_missing,
+    report_present,
+)
+from backend.core.ipmitool import program as ipmitool_program
 
 logger = logging.getLogger("ipmideck.ipmi")
+
+# === Bounds on what a BMC can hand back ===
+#
+# Every one of these is far above what real hardware produces and exists only so that a
+# BMC which is broken, hostile, or answering with something other than what was asked
+# cannot turn a poll cycle into unbounded memory. Each cap logs when it bites, naming the
+# limit, because silently dropping a sensor could make a fan curve's source disappear and
+# trip the fail-safe on a perfectly healthy machine.
+
+# The largest realistic sensor dump is tens of kilobytes; this is roughly fifty times the
+# worst legitimate case. Applied after the read completes: the read itself is bounded by
+# the command timeout, not by this.
+MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+# A reference two-socket server reports around 150 sensor entries; a large four-socket or
+# blade chassis with expanders peaks near 500.
+MAX_SENSOR_ENTRIES = 2000
+# The event log is a fixed-size ring in hardware — 512 entries on the common controllers.
+MAX_EVENT_ENTRIES = 5000
+# Inventory dumps are tens of fields across a handful of devices.
+MAX_INVENTORY_ENTRIES = 2000
+# The event-log summary is a short key/value block.
+MAX_SUMMARY_KEYS = 200
+# Error text reaches an HTTP response body and a database column.
+MAX_ERROR_MESSAGE_CHARS = 2000
+# Semaphores kept for hosts that have been talked to. The credential-test endpoint accepts
+# a free-form host, so this set is caller-influenced.
+MAX_HOST_LOCKS = 256
+
+# === Pace of the commands sent to one BMC ===
+#
+# How long a read waits before looking again whether the user's commands are done.
+READ_RETRY_SECONDS = 0.05
+# How long the reads stay out of the way after one of the user's commands. A change usually takes
+# two in a row, for example manual control and then the speed, and a read between them would keep
+# the second one waiting for as long as the read lasts.
+AFTER_COMMAND_SECONDS = 0.1
+# How long a saved list of sensors is used before the BMC is asked for it again.
+SENSOR_LIST_SECONDS = 15 * 60
+
+
+def _cap_stream(raw: bytes, host: str, stream: str) -> str:
+    """Decode subprocess output, refusing to carry more than the cap downstream."""
+    if len(raw) > MAX_OUTPUT_BYTES:
+        logger.warning(
+            "Discarded output past %d bytes from %s (%s) — a BMC should never send this much",
+            MAX_OUTPUT_BYTES, host, stream,
+        )
+        raw = raw[:MAX_OUTPUT_BYTES]
+    return raw.decode(errors="replace")
 
 # === 08-02 (D-09/D-10): data-driven per-vendor fan dispatch (VendorProfile table) ===
 #
@@ -65,13 +124,26 @@ def is_fan_capable(vendor: str) -> bool:
     return get_vendor_profile(vendor).fan_capable
 
 
+# How many separate fan controls are worth trying on each vendor. A control is what one command
+# moves: a single fan on Dell, a zone of fans on Supermicro. The numbers are upper limits, not
+# a count of what the server has: only trying them tells which exist and which fans they move.
+# A vendor that is not listed gives every fan the same speed.
+FAN_CONTROL_LIMIT = {"dell": 16, "supermicro": 4}
+
+
+def has_fan_controls(vendor: str) -> bool:
+    """True when parts of the fans of this vendor can be given different speeds."""
+    return (vendor or "").lower() in FAN_CONTROL_LIMIT
+
+
 def _duty_hex(duty: int) -> str:
     """Clamp a 0-100 duty percent then hex-encode it as ipmitool expects: 0x00-0x64."""
     return f"0x{max(0, min(100, duty)):02x}"
 
 
 def build_fan_argv(
-    vendor: str, op: str, *, manual: bool | None = None, duty: int | None = None
+    vendor: str, op: str, *, manual: bool | None = None, duty: int | None = None,
+    control: int | None = None,
 ) -> list[list[str]]:
     """Build the ipmitool `raw ...` operand list(s) for a vendor + operation (pure; no I/O).
 
@@ -79,6 +151,7 @@ def build_fan_argv(
       * fan_capable=False vendor            -> []  (caller emits kind="unsupported")
       * op="mode", manual=True/False        -> 0..N argv (IBM manual -> [] no-op; IBM restore -> 2 banks)
       * op="speed", duty=0..100             -> 1..N argv (Supermicro -> 2 zones; IBM -> 2 banks)
+      * the same with control=N             -> 1 argv for that fan or zone (see FAN_CONTROL_LIMIT)
 
     Every byte is a corroborated 08-RESEARCH matrix value. Duty is clamped 0..100 then encoded
     0x00-0x64 (`_duty_hex`). This same builder feeds the demo argv echo (D-17, plan 08-04)."""
@@ -110,6 +183,13 @@ def build_fan_argv(
         if duty is None:
             raise ValueError("build_fan_argv(op='speed') requires duty=int")
         dh = _duty_hex(duty)
+        if control is not None:
+            if not has_fan_controls(v):
+                return []
+            if v == "dell":
+                # The third byte names one fan, counted from 0, in place of 0xff (all fans).
+                return [["raw", "0x30", "0x30", "0x02", f"0x{control:02x}", dh]]
+            return [["raw", "0x30", "0x70", "0x66", "0x01", f"0x{control:02x}", dh]]
         if v == "dell":
             # 0x30 0x30 0x02 0xff <duty> = set all fans.
             return [["raw", "0x30", "0x30", "0x02", "0xff", dh]]
@@ -232,6 +312,12 @@ def _worse_fan_result(current: FanWriteResult | None, new: FanWriteResult) -> Fa
 class IPMIService(ABC):
     """Abstract IPMI interface. Implementations: Local (ipmitool) or Demo (mock)."""
 
+    def forget_host(self, host: str) -> None:
+        """Release any per-host state for an address that is no longer configured.
+
+        No-op by default; implementations that keep per-host state override it.
+        """
+
     @abstractmethod
     async def get_sensor_readings(self, host: str, user: str, password: str) -> list[dict]:
         ...
@@ -257,6 +343,12 @@ class IPMIService(ABC):
         ...
 
     @abstractmethod
+    async def set_fan_speeds(
+        self, host: str, user: str, password: str, speeds: dict[int, int], vendor: str = "dell"
+    ) -> FanWriteResult:
+        """Give each fan control its own speed: {control: percent}. See FAN_CONTROL_LIMIT."""
+
+    @abstractmethod
     async def get_sel(self, host: str, user: str, password: str) -> list[dict]:
         ...
 
@@ -277,18 +369,98 @@ class IPMIService(ABC):
         ...
 
 
+class _HostLock(asyncio.Semaphore):
+    """One command at a time for a BMC, the user's commands ahead of the periodic reads."""
+
+    def __init__(self) -> None:
+        super().__init__(1)
+        self._commands_waiting = 0
+        self._reads_from = 0.0
+
+    @asynccontextmanager
+    async def turn(self, is_command: bool):
+        if is_command:
+            self._commands_waiting += 1
+            try:
+                await self.acquire()
+            finally:
+                self._commands_waiting -= 1
+        else:
+            await self.acquire()
+            while self._commands_waiting or time.monotonic() < self._reads_from:
+                self.release()
+                await asyncio.sleep(READ_RETRY_SECONDS)
+                await self.acquire()
+        try:
+            yield
+        finally:
+            if is_command:
+                self._reads_from = time.monotonic() + AFTER_COMMAND_SECONDS
+            self.release()
+
+
+def _is_command(args: list[str]) -> bool:
+    """True for what changes the server: fan writes, which are all raw, and power actions."""
+    return args[0] == "raw" or (args[:2] == ["chassis", "power"] and args[2] != "status")
+
+
+@dataclass
+class _SensorList:
+    """What is known about the list of sensors of one BMC."""
+
+    # The sensors of the last full read, to tell whether the saved copy still gives them all. Not
+    # by name: a processor's name depends on whether it has a reading at the moment.
+    ids: list[tuple[str, str]] = field(default_factory=list)
+    # The saved copy. Empty when there is none, and the sensors are read in full until `until`.
+    path: str = ""
+    # Set once a read made with the copy has given every sensor.
+    proven: bool = False
+    until: float = 0.0
+    power: str = ""
+    # The copy being made. Kept here because the event loop holds only a weak reference to it.
+    saving: asyncio.Task | None = None
+
+
+def _sensor_ids(sensors: list[dict]) -> list[tuple[str, str]]:
+    return [(s["sensor_id"], s["entity"]) for s in sensors]
+
+
 class LocalIPMIService(IPMIService):
     """Executes ipmitool via subprocess."""
 
     def __init__(self, timeout: int = 10):
         self.timeout = timeout
-        self._host_locks: dict[str, asyncio.Semaphore] = {}
+        self._host_locks: dict[str, _HostLock] = {}
+        self._sensor_lists: dict[str, _SensorList] = {}
+        # Removed when the process ends.
+        self._sensor_list_dir: tempfile.TemporaryDirectory | None = None
 
-    def _get_host_lock(self, host: str) -> asyncio.Semaphore:
+    def _get_host_lock(self, host: str) -> _HostLock:
         """Return a per-host semaphore (max 1 concurrent call per BMC)."""
         if host not in self._host_locks:
-            self._host_locks[host] = asyncio.Semaphore(1)
+            if len(self._host_locks) >= MAX_HOST_LOCKS:
+                self._evict_idle_host_locks()
+            self._host_locks[host] = _HostLock()
         return self._host_locks[host]
+
+    def _evict_idle_host_locks(self) -> None:
+        """Drop semaphores nobody is holding.
+
+        A held semaphore is never dropped: it is the only thing keeping two commands from
+        reaching the same BMC at once, and BMCs handle that badly.
+        """
+        idle = [host for host, sem in self._host_locks.items() if not sem.locked()]
+        for host in idle:
+            del self._host_locks[host]
+        if idle:
+            logger.debug("Released %d idle per-host locks", len(idle))
+
+    def forget_host(self, host: str) -> None:
+        """Drop the lock and the sensor list of a host that is no longer configured."""
+        self._sensor_lists.pop(host, None)
+        sem = self._host_locks.get(host)
+        if sem is not None and not sem.locked():
+            del self._host_locks[host]
 
     async def _exec_capture(
         self, host: str, user: str, password: str, args: list[str]
@@ -311,7 +483,7 @@ class LocalIPMIService(IPMIService):
         # Mitigation policy for the residual: do NOT log IPMITOOL_PASSWORD, do NOT export it
         # process-wide (the os.environ.copy() above keeps it scoped to this child). The longer
         # rationale lives in the 05-RESEARCH Rider-S section (local-only / gitignored doc).
-        cmd = ["ipmitool", "-I", "lanplus", "-H", host, "-U", user, "-E", *args]
+        cmd = [ipmitool_program(), "-I", "lanplus", "-H", host, "-U", user, "-E", *args]
         # Empty-password gotcha (05-RESEARCH Pitfall 3): ipmitool accepts IPMITOOL_PASSWORD=""
         # and silently authenticates with an empty password. If decryption ever yields a falsy
         # value, refuse here — BEFORE spawning — rather than auth with "".
@@ -320,13 +492,22 @@ class LocalIPMIService(IPMIService):
         child_env = os.environ.copy()  # preserve PATH (+ SystemRoot on Windows)
         child_env["IPMITOOL_PASSWORD"] = password  # inject ONLY for this child
         logger.debug("Executing: ipmitool -I lanplus -H %s -U %s ... %s", host, user, " ".join(args))
-        async with self._get_host_lock(host):
-            proc = await asyncio.create_subprocess_exec(  # pragma: no cover
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=child_env,
-            )
+        async with self._get_host_lock(host).turn(_is_command(args)):
+            try:
+                proc = await asyncio.create_subprocess_exec(  # pragma: no cover
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=child_env,
+                )
+            except FileNotFoundError:
+                # The OS error names neither the program nor the fix ("[WinError 2] The
+                # system cannot find the file specified"), and it would reach the UI and the
+                # log as-is. Say what is missing, once, and raise something callers can tell
+                # apart from a BMC that did not answer.
+                report_missing()
+                raise IpmitoolMissingError() from None
+            report_present()
             try:
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=self.timeout)
             except asyncio.TimeoutError:
@@ -345,8 +526,16 @@ class LocalIPMIService(IPMIService):
             if proc.returncode != 0:
                 # D-18: stderr OR stdout so code 255 (BMC session exhaustion) is legible.
                 msg = stderr.decode().strip() or stdout.decode().strip() or "(no output)"
+                # This string reaches an HTTP response body and a log column, so a BMC
+                # answering with megabytes of noise on a failure would carry all of it
+                # into the database.
+                if len(msg) > MAX_ERROR_MESSAGE_CHARS:
+                    msg = msg[:MAX_ERROR_MESSAGE_CHARS] + " … (truncated)"
                 raise RuntimeError(f"ipmitool error (code {proc.returncode}): {msg}")
-            return stdout.decode(), stderr.decode()
+            return (
+                _cap_stream(stdout, host, "stdout"),
+                _cap_stream(stderr, host, "stderr"),
+            )
 
     async def _exec(self, host: str, user: str, password: str, args: list[str]) -> str:
         # Thin delegator: preserves the historical contract (returns stdout str, raises on rc!=0)
@@ -356,16 +545,79 @@ class LocalIPMIService(IPMIService):
         return stdout
 
     async def get_sensor_readings(self, host: str, user: str, password: str) -> list[dict]:
+        # ipmitool asks the BMC for the whole list of its sensors on every run, and that takes most
+        # of the time of a read. With a copy of the list on disk it asks only for the values.
+        known = self._sensor_lists.get(host)
+        if known and known.saving:
+            # It is ahead in the queue anyway, and makes this read a short one.
+            await asyncio.wait({known.saving})
+        if known and known.path and time.monotonic() < known.until:
+            try:
+                output = await self._exec(host, user, password, ["-S", known.path, "sdr", "elist"])
+            except Exception:
+                # Once the copy has worked, a failure is the BMC's or the network's.
+                if not known.proven:
+                    self._read_in_full(known)
+                raise
+            sensors = _parse_sdr_elist(output)
+            if _sensor_ids(sensors) == known.ids:
+                known.proven = True
+                return sensors
+            logger.info("The saved sensor list of %s no longer matches; reading it again", host)
+            self._read_in_full(known)
+
         output = await self._exec(host, user, password, ["sdr", "elist"])
-        return _parse_sdr_elist(output)
+        sensors = _parse_sdr_elist(output)
+        if sensors:
+            known = self._sensor_lists.setdefault(host, _SensorList())
+            known.ids = _sensor_ids(sensors)
+            if time.monotonic() >= known.until:
+                known.until = time.monotonic() + SENSOR_LIST_SECONDS
+                known.path, known.proven = "", False
+                known.saving = asyncio.create_task(
+                    self._save_sensor_list(host, user, password, known)
+                )
+        return sensors
+
+    @staticmethod
+    def _read_in_full(known: _SensorList) -> None:
+        """Put the saved copy aside for a while."""
+        known.path, known.proven = "", False
+        known.until = time.monotonic() + SENSOR_LIST_SECONDS
+
+    async def _save_sensor_list(
+        self, host: str, user: str, password: str, known: _SensorList
+    ) -> None:
+        """Have ipmitool write the BMC's sensor list to a file. Without it reads stay in full."""
+        until = known.until
+        try:
+            if self._sensor_list_dir is None:
+                self._sensor_list_dir = tempfile.TemporaryDirectory(prefix="ipmideck-")
+            path = os.path.join(self._sensor_list_dir.name, re.sub(r"[^\w.-]", "_", host))
+            await self._exec(host, user, password, ["sdr", "dump", path])
+        except Exception as e:
+            logger.info("Could not save the sensor list of %s: %r", host, e)
+        else:
+            # Unless the server was switched on or off in the meantime.
+            if known.until == until:
+                known.path = path
+        finally:
+            known.saving = None
 
     async def get_power_status(self, host: str, user: str, password: str) -> str:
         output = await self._exec(host, user, password, ["chassis", "power", "status"])
+        status = "unknown"
         if "is on" in output.lower():
-            return "on"
+            status = "on"
         elif "is off" in output.lower():
-            return "off"
-        return "unknown"
+            status = "off"
+        known = self._sensor_lists.get(host)
+        if known and status != "unknown" and known.power != status:
+            # Some BMCs add the sensors of a component only once the server has started.
+            if known.power:
+                self._read_in_full(known)
+            known.power = status
+        return status
 
     async def power_command(self, host: str, user: str, password: str, action: str) -> str:
         valid = {"on", "off", "soft", "reset", "cycle", "status"}
@@ -457,8 +709,27 @@ class LocalIPMIService(IPMIService):
             return FanWriteResult(True, "ok", None, "")
         return await self._run_fan_argv(host, user, password, argv_list)
 
+    async def set_fan_speeds(
+        self, host: str, user: str, password: str, speeds: dict[int, int], vendor: str = "dell"
+    ) -> FanWriteResult:
+        if not has_fan_controls(vendor):
+            return FanWriteResult(
+                False, "unsupported", None, f"'{vendor}' gives every fan the same speed"
+            )
+        for control, duty in speeds.items():
+            argv_list = build_fan_argv(vendor, "speed", duty=duty, control=control)
+            result = await self._run_fan_argv(host, user, password, argv_list)
+            if not result.ok:
+                # Stop here: the caller decides for the whole server, and a BMC that does not
+                # answer must not cost one timeout per fan.
+                return result
+        return FanWriteResult(True, "ok", None, "")
+
     async def get_sel(self, host: str, user: str, password: str) -> list[dict]:
-        output = await self._exec(host, user, password, ["sel", "elist"])
+        # The names of the sensors come from the same list the readings use.
+        known = self._sensor_lists.get(host)
+        saved = ["-S", known.path] if known and known.proven else []
+        output = await self._exec(host, user, password, [*saved, "sel", "elist"])
         return _parse_sel(output)
 
     async def get_sel_info(self, host: str, user: str, password: str) -> dict:
@@ -486,6 +757,26 @@ class LocalIPMIService(IPMIService):
 _PROCESSOR_ENTITY_ID = "3"
 
 
+# How ipmitool shortens the limit a reading is past: non-critical, critical, non-recoverable,
+# each with an l (lower) or a u (upper) in front in the extended listing.
+_PAST_LIMIT = {"nc": "warning", "cr": "critical", "nr": "critical"}
+
+
+def _sensor_state(status: str, sensor_type: str) -> str:
+    """The state of a reading as the app names it: ok, warning, critical, or as it came."""
+    if status == "ok":
+        return "ok"
+    if "warn" in status:
+        return "warning"
+    if "crit" in status:
+        return "critical"
+    state = _PAST_LIMIT.get(status[-2:], status) if len(status) <= 3 else status
+    # Too cold is worth a look, but it is no heat alarm: that one takes the fans to full speed.
+    if state == "critical" and status[0] == "l" and sensor_type == "temperature":
+        return "warning"
+    return state
+
+
 def _parse_sdr_elist(output: str) -> list[dict]:
     """Parse `ipmitool sdr elist` output into structured sensor data.
 
@@ -509,6 +800,13 @@ def _parse_sdr_elist(output: str) -> list[dict]:
     sensors = []
     name_counts: dict[str, int] = {}
     for line in output.strip().splitlines():
+        if len(sensors) >= MAX_SENSOR_ENTRIES:
+            logger.warning(
+                "Stopped reading sensors at %d entries — no server reports this many; "
+                "raise MAX_SENSOR_ENTRIES if yours genuinely does",
+                MAX_SENSOR_ENTRIES,
+            )
+            break
         parts = [p.strip() for p in line.split("|")]
         if len(parts) < 5:
             continue
@@ -567,7 +865,7 @@ def _parse_sdr_elist(output: str) -> list[dict]:
             "type": sensor_type,
             "value": value,
             "unit": unit,
-            "status": "ok" if status == "ok" else ("warning" if "warn" in status else ("critical" if "crit" in status else status)),
+            "status": _sensor_state(status, sensor_type),
             "sensor_id": sensor_id,
             "entity": entity,
         })
@@ -575,36 +873,78 @@ def _parse_sdr_elist(output: str) -> list[dict]:
 
 
 def _parse_sel(output: str) -> list[dict]:
-    """Parse `ipmitool sel elist` output."""
+    """Parse `ipmitool sel elist` output, oldest event first.
+
+    An ordinary line is ``id | date | time | sensor | event | direction[ | reading]``, the
+    direction being Asserted or Deasserted. Two kinds of line carry no date: vendor records
+    without a timestamp and kernel panics.
+    """
     events = []
     for line in output.strip().splitlines():
+        if len(events) >= MAX_EVENT_ENTRIES:
+            logger.warning(
+                "Stopped reading the event log at %d entries — the hardware ring holds "
+                "far fewer, so anything past this is not a real log",
+                MAX_EVENT_ENTRIES,
+            )
+            break
         parts = [p.strip() for p in line.split("|")]
-        if len(parts) < 4:
+        if len(parts) >= 2 and parts[1].startswith("Linux kernel panic"):
+            title, _, text = parts[1].partition(":")
+            when, sensor, event_type, details = "", "System", title, [text.strip()]
+        elif len(parts) >= 3 and parts[1].startswith("OEM record"):
+            when, sensor, event_type, details = "", parts[1], parts[2], parts[3:]
+        elif len(parts) >= 4:
+            # Before its clock is set a BMC writes a counter in place of the time, and an unknown
+            # date is written twice: neither says more than the first column.
+            has_time = ":" in parts[2]
+            when = f"{parts[1]} {parts[2]}" if has_time else parts[1]
+            sensor = parts[3]
+            event_type = parts[4] if len(parts) > 4 else ""
+            details = parts[5:]
+        else:
             continue
-        event = {
+        events.append({
             "event_id": parts[0],
-            "timestamp": parts[1].strip() if len(parts) > 1 else "",
-            "sensor_name": parts[2].strip() if len(parts) > 2 else "",
-            "event_type": parts[3].strip() if len(parts) > 3 else "",
-            "description": parts[4].strip() if len(parts) > 4 else "",
-            "severity": _infer_severity(parts),
-        }
-        events.append(event)
+            "timestamp": when,
+            "sensor_name": sensor,
+            "event_type": event_type,
+            # Asserted is what an event is unless it says otherwise.
+            "description": " · ".join(d for d in details if d and d != "Asserted"),
+            "severity": _infer_severity(parts[1:]),
+        })
     return events
+
+
+# A reading that comes back inside its limit is logged as a crossing too.
+_BACK_IN_RANGE = re.compile(r"upper [\w-]+ going low|lower [\w-]+ going high")
+_WARNING_WORDS = re.compile(
+    r"non-critical|\bcorrectable|warn|degraded|non-redundant"
+    r"|\b(?:ac|redundancy|communication|heartbeat) lost"
+)
+_CRITICAL_WORDS = re.compile(
+    r"critical|fail|fault|error|recoverable|uncorrectable|kernel panic|thermal trip|\bierr\b"
+)
 
 
 def _infer_severity(parts: list[str]) -> str:
     text = " ".join(parts).lower()
-    if any(w in text for w in ("critical", "fail", "fault", "error")):
-        return "critical"
-    if any(w in text for w in ("warning", "warn", "degraded")):
+    if "deasserted" in text or _BACK_IN_RANGE.search(text):
+        return "info"
+    # First, because "non-critical" and "correctable error" also hold a word of the other list.
+    if _WARNING_WORDS.search(text):
         return "warning"
-    return "info"
+    return "critical" if _CRITICAL_WORDS.search(text) else "info"
 
 
 def _parse_sel_info(output: str) -> dict:
     info = {}
     for line in output.strip().splitlines():
+        if len(info) >= MAX_SUMMARY_KEYS:
+            logger.warning(
+                "Stopped reading the event-log summary at %d keys", MAX_SUMMARY_KEYS
+            )
+            break
         if ":" in line:
             key, _, val = line.partition(":")
             info[key.strip().lower().replace(" ", "_")] = val.strip()
@@ -616,6 +956,11 @@ def _parse_fru(output: str) -> list[dict]:
     entries = []
     current_section = ""
     for line in output.strip().splitlines():
+        if len(entries) >= MAX_INVENTORY_ENTRIES:
+            logger.warning(
+                "Stopped reading inventory at %d entries", MAX_INVENTORY_ENTRIES
+            )
+            break
         line = line.strip()
         if not line:
             continue

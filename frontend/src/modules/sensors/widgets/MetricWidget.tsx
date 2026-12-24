@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSensorStore } from "@/stores/sensor-store";
 import { useBackendOnline } from "@/stores/connection-store";
 import { cn } from "@/lib/utils";
-import { naturalCompare } from "@/modules/sensors/sensorUtils";
-import { ChevronDown, CheckCircle2, AlertTriangle, AlertOctagon, CircleHelp } from "lucide-react";
+import { AnchoredMenu } from "@/components/common/AnchoredMenu";
+import { naturalCompare, unitLabel } from "@/modules/sensors/sensorUtils";
+import { ChevronsUpDown, CheckCircle2, AlertTriangle, AlertOctagon, CircleHelp } from "lucide-react";
 
 // Stable empty-array reference for the sparkline selector. Returning a fresh `[]`
 // on every render trips Zustand v5's Object.is equality check, triggering an
@@ -74,15 +74,7 @@ function Sparkline({ data, color }: { data: number[]; color: string }) {
   );
 }
 
-/**
- * Sensor picker rendered in a PORTAL to document.body so it escapes the widget card's
- * `overflow-hidden` clipping and the react-grid-layout stacking context. Positioned `fixed`
- * and anchored to the trigger button via getBoundingClientRect, so it floats ABOVE neighbouring
- * widgets regardless of grid order. Closes on outside-click, Escape, and item selection; the
- * options list is keyboard-navigable (Arrow keys / Enter). Drag-safe: onMouseDown stops
- * propagation so the grid drag handler doesn't hijack clicks (same pattern as the sidebar
- * server picker and the WidgetGrid server tag).
- */
+/** Single-choice sensor list for a tile. Arrow keys move the highlight, Enter selects. */
 function SensorPickerMenu({
   anchorRef,
   options,
@@ -98,62 +90,13 @@ function SensorPickerMenu({
   onSelect: (name: string) => void;
   onClose: () => void;
 }) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(null);
   const [highlight, setHighlight] = useState(() =>
     active ? Math.max(0, options.indexOf(active)) : 0
   );
 
-  // Position the menu under the trigger. Recomputed on mount and on scroll/resize so it
-  // stays anchored if the page moves while open.
-  const reposition = useCallback(() => {
-    const el = anchorRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const width = Math.max(rect.width, 176); // min-w-44
-    // Right-align the menu to the trigger; clamp into the viewport.
-    let left = rect.right - width;
-    if (left < 8) left = 8;
-    if (left + width > window.innerWidth - 8) left = window.innerWidth - 8 - width;
-    setPos({ top: rect.bottom + 4, left, width });
-  }, [anchorRef]);
-
-  useLayoutEffect(() => {
-    reposition();
-  }, [reposition]);
-
-  useEffect(() => {
-    function onScrollOrResize() {
-      reposition();
-    }
-    // capture:true catches scrolls on inner scroll containers (the grid).
-    window.addEventListener("scroll", onScrollOrResize, true);
-    window.addEventListener("resize", onScrollOrResize);
-    return () => {
-      window.removeEventListener("scroll", onScrollOrResize, true);
-      window.removeEventListener("resize", onScrollOrResize);
-    };
-  }, [reposition]);
-
-  // Close on outside-click (pointerdown so it fires before the grid's drag handlers).
-  useEffect(() => {
-    function onPointerDown(e: PointerEvent) {
-      const t = e.target as Node;
-      if (menuRef.current?.contains(t)) return;
-      if (anchorRef.current?.contains(t)) return; // toggle handled by the button itself
-      onClose();
-    }
-    document.addEventListener("pointerdown", onPointerDown, true);
-    return () => document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [anchorRef, onClose]);
-
-  // Keyboard: Escape closes, Arrow keys move highlight, Enter selects.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === "ArrowDown") {
+      if (e.key === "ArrowDown") {
         e.preventDefault();
         setHighlight((h) => Math.min(options.length - 1, h + 1));
       } else if (e.key === "ArrowUp") {
@@ -167,20 +110,11 @@ function SensorPickerMenu({
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [options, highlight, onSelect, onClose]);
+  }, [options, highlight, onSelect]);
 
-  if (!pos) return null;
-
-  return createPortal(
-    <div
-      ref={menuRef}
-      role="listbox"
-      // z above the grid (grid items create stacking contexts; body-level portal + high z wins).
-      style={{ position: "fixed", top: pos.top, left: pos.left, width: pos.width, zIndex: 9999 }}
-      className="rounded-lg border border-border bg-popover text-popover-foreground shadow-lg"
-      onMouseDown={(e) => e.stopPropagation()}
-    >
-      <div className="max-h-60 overflow-y-auto py-1">
+  return (
+    <AnchoredMenu anchorRef={anchorRef} onClose={onClose} minWidth={220} role="listbox">
+      <div className="min-h-0 overflow-y-auto py-1">
         {options.map((name, i) => {
           const r = readings?.[name];
           const isActive = name === active;
@@ -191,25 +125,23 @@ function SensorPickerMenu({
               type="button"
               role="option"
               aria-selected={isActive}
-              onMouseDown={(e) => e.stopPropagation()}
               onMouseEnter={() => setHighlight(i)}
               onClick={() => onSelect(name)}
               className={cn(
-                "flex w-full items-center justify-between gap-3 px-2 py-1.5 text-left text-[12px]",
+                "flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-sm",
                 isHi ? "bg-muted" : "hover:bg-muted",
                 isActive && "font-medium"
               )}
             >
               <span className="truncate">{name}</span>
-              <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                {r?.value != null ? `${r.value}${r.unit}` : "—"}
+              <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                {r?.value != null ? `${r.value} ${unitLabel(r.unit)}` : "—"}
               </span>
             </button>
           );
         })}
       </div>
-    </div>,
-    document.body
+    </AnchoredMenu>
   );
 }
 
@@ -311,11 +243,10 @@ export function MetricWidget({ serverId, sensorName, label, onSelectSensor }: Me
 
     return (
       <div className={cn("relative flex h-full flex-col", !online && "opacity-50 grayscale transition-[filter,opacity]")}>
-        {/* Sensor picker — lets the user choose which sensor this card shows, from the
-            server's actual sensor list. The menu is portalled to <body> so it isn't clipped
-            by the card's overflow-hidden or the grid stacking context. */}
+        {/* Sensor picker. The card header already names the sensor, so this is an icon button
+            instead of a second copy of the name. */}
         {onSelectSensor && available.length > 0 && (
-          <div className="absolute right-0 top-0 z-20">
+          <div className="absolute -right-1 -top-1 z-20">
             <button
               ref={triggerRef}
               type="button"
@@ -324,10 +255,10 @@ export function MetricWidget({ serverId, sensorName, label, onSelectSensor }: Me
               aria-expanded={pickerOpen}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => setPickerOpen((p) => !p)}
-              className="flex max-w-[140px] items-center gap-1 rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-muted"
+              title={t("widget.selectSensor")}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
             >
-              <span className="truncate">{effectiveName ?? t("widget.select")}</span>
-              <ChevronDown className="h-3 w-3 shrink-0" />
+              <ChevronsUpDown className="h-4 w-4" aria-hidden="true" />
             </button>
             {pickerOpen && (
               <SensorPickerMenu
@@ -349,19 +280,19 @@ export function MetricWidget({ serverId, sensorName, label, onSelectSensor }: Me
             {value !== null && value !== undefined ? (
               <>
                 {Number.isInteger(value) ? value : value.toFixed(1)}
-                <span className="ml-0.5 text-sm font-normal text-muted-foreground">{unit}</span>
+                <span className="ml-0.5 text-base font-normal text-muted-foreground">{unitLabel(unit)}</span>
               </>
             ) : (
               <span className="text-muted-foreground">—</span>
             )}
           </div>
           <div className="mt-2 flex items-center gap-2">
-            <span className={cn("inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold", badgeBg)}>
+            <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-semibold", badgeBg)}>
               <StatusIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
               {statusLabel}
             </span>
             {customLabel && (
-              <span className="truncate text-[10px] text-muted-foreground">{customLabel}</span>
+              <span className="truncate text-xs text-muted-foreground">{customLabel}</span>
             )}
           </div>
         </div>

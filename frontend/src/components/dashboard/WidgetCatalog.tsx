@@ -6,9 +6,11 @@ import { useLayoutStore, type WidgetLayout } from "@/stores/layout-store";
 import { useServerStore } from "@/stores/server-store";
 import { useBackendOnline } from "@/stores/connection-store";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { SUPPORTED_WIDGET_IDS, WIDGET_VIEWS } from "@/modules/registry";
+import { SUPPORTED_WIDGET_IDS, WIDGET_ICON, WIDGET_VIEWS } from "@/modules/registry";
+import { moduleName, widgetName } from "@/lib/moduleNames";
 import { cn } from "@/lib/utils";
-import { X, LayoutGrid, RotateCcw, AlertTriangle } from "lucide-react";
+import { InlineConfirm } from "@/components/common/InlineConfirm";
+import { X, LayoutGrid, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 
 interface CatalogWidget {
@@ -64,6 +66,16 @@ export function WidgetCatalog({ open, onClose }: WidgetCatalogProps) {
       .catch(() => setWidgets([]))
       .finally(() => setLoading(false));
   }, [open, contextServerId]);
+
+  // Escape closes the desktop drawer too; the phone sheet already does it by itself.
+  useEffect(() => {
+    if (!open || isMobile) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, isMobile, onClose]);
 
   function handleAddWithView(widget: CatalogWidget, configPatch?: Record<string, unknown>) {
     const id = `${widget.widget_id}-${Date.now()}`;
@@ -134,12 +146,14 @@ export function WidgetCatalog({ open, onClose }: WidgetCatalogProps) {
   const headerInner = (
     <>
       <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold">{t("widget.catalogTitle")}</h2>
+            <h2 id="widget-catalog-title" className="text-base font-semibold">{t("widget.catalogTitle")}</h2>
             <button
+              type="button"
               onClick={onClose}
-              className="rounded p-1 hover:bg-muted transition-colors"
+              aria-label={t("common.close")}
+              className="-mr-1 inline-flex min-h-(--control-min) min-w-(--control-min) items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:min-h-8 md:min-w-8"
             >
-              <X className="h-4 w-4 text-muted-foreground" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
 
@@ -149,37 +163,21 @@ export function WidgetCatalog({ open, onClose }: WidgetCatalogProps) {
               onClick={() => setConfirmingReset(true)}
               disabled={!online}
               title={!online ? t("header.backendDisconnected") : undefined}
-              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+              className="mt-3 flex w-full items-center min-h-(--control-min) justify-center gap-1.5 rounded-md border border-border px-3 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors md:min-h-9 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               {t("widget.resetLayout")}
             </button>
           ) : (
-            <div className="mt-3 rounded-md border border-danger/30 bg-danger/5 p-3">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
-                <p className="text-xs text-muted-foreground">
-                  {t("widget.resetLayoutConfirm")}
-                </p>
-              </div>
-              <div className="mt-3 flex gap-2">
-                <button
-                  onClick={() => setConfirmingReset(false)}
-                  disabled={resetting}
-                  className="flex-1 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted transition-colors disabled:opacity-50"
-                >
-                  {t("widget.cancel")}
-                </button>
-                <button
-                  onClick={handleReset}
-                  disabled={resetting || !online}
-                  title={!online ? t("header.backendDisconnected") : undefined}
-                  className="flex-1 rounded-md bg-danger px-3 py-1.5 text-xs font-semibold text-danger-foreground hover:bg-danger/90 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {resetting ? t("widget.resetting") : t("widget.reset")}
-                </button>
-              </div>
-            </div>
+            <InlineConfirm
+              className="mt-3"
+              confirmLabel={resetting ? t("widget.resetting") : t("widget.reset")}
+              onConfirm={() => void handleReset()}
+              onCancel={() => setConfirmingReset(false)}
+              disabled={resetting || !online}
+            >
+              {t("widget.resetLayoutConfirm")}
+            </InlineConfirm>
           )}
 
           {servers.length > 1 && (
@@ -187,7 +185,7 @@ export function WidgetCatalog({ open, onClose }: WidgetCatalogProps) {
               aria-label={t("widget.assignToServer")}
               value={selectedServer || contextServerId || ""}
               onChange={(e) => setSelectedServer(e.target.value)}
-              className="mt-3 w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm"
+              className="mt-3 min-h-(--control-min) w-full rounded-md border border-border bg-background px-3 text-sm md:min-h-9"
             >
               {servers.map((server) => (
                 <option key={server.id} value={server.id}>
@@ -209,25 +207,28 @@ export function WidgetCatalog({ open, onClose }: WidgetCatalogProps) {
           )}
 
           {!loading && widgets.length === 0 && (
-            <p className="py-8 text-center text-xs text-muted-foreground">
+            <p className="py-8 text-center text-sm text-muted-foreground">
               {t("widget.noWidgets")}
             </p>
           )}
 
           {!loading &&
-            Object.entries(grouped).map(([moduleName, moduleWidgets]) => (
-              <div key={moduleName} className="mb-5">
-                <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  {moduleName}
+            Object.entries(grouped).map(([groupName, moduleWidgets]) => (
+              <div key={groupName} className="mb-5">
+                <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
+                  {moduleName(t, moduleWidgets[0].module_id, groupName)}
                 </h3>
                 <div className="space-y-2">
                   {moduleWidgets.map((w) => {
                     const views = WIDGET_VIEWS[w.widget_id];
                     const isPicking = pickingFor?.widget_id === w.widget_id;
+                    const WidgetIcon = WIDGET_ICON[w.widget_id] ?? LayoutGrid;
                     return (
                       <div key={w.widget_id}>
                         <button
+                          type="button"
                           onClick={() => onClickWidget(w)}
+                          aria-expanded={views && views.length > 1 ? isPicking : undefined}
                           disabled={!online}
                           title={!online ? t("header.backendDisconnected") : undefined}
                           className={cn(
@@ -238,23 +239,20 @@ export function WidgetCatalog({ open, onClose }: WidgetCatalogProps) {
                           )}
                         >
                           <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted">
-                            <LayoutGrid className="h-4 w-4 text-muted-foreground" />
+                            <WidgetIcon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                           </div>
                           <div className="min-w-0">
                             <p className="text-sm font-medium leading-tight">
-                              {w.name}
+                              {widgetName(t, w.widget_id, w.name)}
                             </p>
-                            <p className="mt-0.5 text-xs text-muted-foreground line-clamp-2">
-                              {w.description}
-                            </p>
-                            <p className="mt-1 text-[10px] text-muted-foreground">
-                              {w.default_w}x{w.default_h}
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              {t(`widget.catalog.${w.widget_id}`, { defaultValue: w.description })}
                             </p>
                           </div>
                         </button>
                         {isPicking && views && (
                           <div className="mt-2 rounded-md border border-border bg-muted/30 p-2">
-                            <p className="mb-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+                            <p className="mb-2 text-xs font-medium text-muted-foreground">
                               {t("widget.chooseView")}
                             </p>
                             <div className="grid grid-cols-2 gap-2">
@@ -272,7 +270,7 @@ export function WidgetCatalog({ open, onClose }: WidgetCatalogProps) {
                                       {Icon && <Icon className="h-3.5 w-3.5 text-muted-foreground" />}
                                       <span className="text-xs font-semibold">{t(opt.labelKey)}</span>
                                     </div>
-                                    <span className="text-[10px] leading-snug text-muted-foreground line-clamp-2">
+                                    <span className="text-2xs leading-snug text-muted-foreground">
                                       {t(opt.descKey)}
                                     </span>
                                   </button>
@@ -316,9 +314,13 @@ export function WidgetCatalog({ open, onClose }: WidgetCatalogProps) {
 
       {/* Panel */}
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="widget-catalog-title"
         className={cn(
-          "fixed right-0 top-0 z-50 flex h-full w-80 flex-col border-l border-border bg-card shadow-xl transition-transform duration-200",
-          open ? "translate-x-0" : "translate-x-full"
+          // invisible while closed: off screen alone would leave its buttons in the tab order.
+          "fixed right-0 top-0 z-50 flex h-full w-96 max-w-full flex-col border-l border-border bg-card shadow-xl transition-[transform,visibility] duration-200",
+          open ? "translate-x-0" : "invisible translate-x-full"
         )}
       >
         <div className="border-b border-border px-4 py-3">{headerInner}</div>

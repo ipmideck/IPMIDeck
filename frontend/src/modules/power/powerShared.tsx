@@ -10,6 +10,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   LineChart,
   Line,
@@ -27,8 +28,7 @@ import { useRangeStore } from "@/stores/range-store";
 import { useEnergyResetStore } from "@/stores/energy-reset-store";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { get } from "@/api/client";
-import i18n from "@/i18n";
-import { intlLocale } from "@/i18n/languages";
+import { useDateTimeFormat } from "@/stores/display-prefs-store";
 
 const SAMPLE_INTERVAL_MS = 3000;
 
@@ -152,7 +152,8 @@ export function usePowerStats(serverId: string): PowerStats {
 }
 
 interface ChartPoint {
-  time: string;
+  /** Live: epoch ms, formatted at render. History: the UTC ISO timestamp from the server. */
+  time: string | number;
   value: number | null;
 }
 
@@ -175,7 +176,9 @@ export function PowerLiveChart({
   sensorName: string | null;
   color?: string;
 }) {
+  const { t } = useTranslation();
   const range = useRangeStore((s) => s.range);
+  const { formatTime, formatDateTime } = useDateTimeFormat();
   // Below md: tooltips are tap-triggered (no hover on touch); hover above md (Wave 7).
   const isMobile = useMediaQuery("(max-width: 767px)");
   const [liveData, setLiveData] = useState<ChartPoint[]>([]);
@@ -203,14 +206,11 @@ export function PowerLiveChart({
       lastUpdateRef.current = now;
 
       const v = r[sensorName]?.value;
-      // Interval tick (not a render hook): read the active locale from the i18n singleton
-      // at format-time so X-axis time labels follow the user's locale (D-16).
-      const timeStr = new Date().toLocaleTimeString(intlLocale(i18n.resolvedLanguage), {
-        hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit",
-      });
+      // Keep the instant; the axis formats it at render, so a language or date/time
+      // preference change re-labels points already in the buffer.
       setLiveData((prev) => [
         ...prev,
-        { time: timeStr, value: typeof v === "number" ? v : null },
+        { time: now, value: typeof v === "number" ? v : null },
       ].slice(-60));
     };
 
@@ -263,8 +263,8 @@ export function PowerLiveChart({
 
   if (!sensorName) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-        No power sensor
+      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        {t("widget.energyNoSensor")}
       </div>
     );
   }
@@ -273,49 +273,51 @@ export function PowerLiveChart({
 
   if (range !== "live" && historyLoading && historyData.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-        Loading…
+      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        {t("common.loading")}
       </div>
     );
   }
   if (range !== "live" && !historyLoading && historyData.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-        No data for this range
+      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        {t("widget.noDataForRange")}
       </div>
     );
   }
   if (range === "live" && liveData.length < 2) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-        Waiting for data…
+      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        {t("widget.waitingForData")}
       </div>
     );
   }
 
   return (
-    <ResponsiveContainer width="100%" height="100%">
-      <LineChart data={chartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
+      <LineChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
         <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" vertical={false} />
         <XAxis
           dataKey="time"
-          tick={{ fontSize: 10, fill: "var(--color-muted-foreground)" }}
+          tick={{ fontSize: 12, fill: "var(--color-muted-foreground)" }}
           tickLine={false}
           axisLine={false}
           interval="preserveStartEnd"
-          tickFormatter={(t: string) =>
+          minTickGap={24}
+          tickFormatter={(t: string | number) =>
             range === "live"
-              ? t
-              : new Date(t).toLocaleTimeString(intlLocale(i18n.resolvedLanguage), {
-                  hour12: false, hour: "2-digit", minute: "2-digit",
-                })
+              ? formatTime(t, { seconds: true, clock24: true })
+              : formatTime(t, { seconds: false, clock24: true })
           }
         />
         <YAxis
-          tick={{ fontSize: 10, fill: "var(--color-muted-foreground)" }}
+          tick={{ fontSize: 12, fill: "var(--color-muted-foreground)" }}
           tickLine={false}
           axisLine={false}
           width={48}
+          // The chart is short: few ticks and all of them labelled, or some gridlines have no value.
+          tickCount={3}
+          interval={0}
         />
         <Tooltip
           trigger={isMobile ? "click" : "hover"}
@@ -326,6 +328,11 @@ export function PowerLiveChart({
             fontSize: "12px",
           }}
           labelStyle={{ color: "var(--color-muted-foreground)" }}
+          labelFormatter={(t) =>
+            range === "live"
+              ? formatTime(t as string | number, { seconds: true, clock24: true })
+              : formatDateTime(t as string | number, { seconds: false, clock24: true })
+          }
           formatter={(value) =>
             typeof value === "number" ? [`${Math.round(value)} W`, sensorName] : [String(value ?? "—"), sensorName]
           }
@@ -335,7 +342,7 @@ export function PowerLiveChart({
           dataKey="value"
           name={sensorName}
           stroke={color}
-          strokeWidth={1.5}
+          strokeWidth={2}
           dot={false}
           activeDot={{ r: 3 }}
           connectNulls
@@ -450,24 +457,15 @@ export function usePowerWattsHistory(
 }
 
 /**
- * Cumulative kWh chart (04-W2-06 + Decision N — Codex HIGH fix).
- *
- * Computes a running kWh series by TRAPEZOIDAL integration of the watts series:
+ * Running kWh total over the selected range, by trapezoidal integration of the watts samples:
  *   kwh[i] = kwh[i-1] + ((w[i] + w[i-1]) / 2) * dtHours / 1000
- * where dtHours = (t[i] - t[i-1]) / 3_600_000 (timestamps are epoch ms).
- *
- * This is NOT the watts chart re-skinned — at any range the line rises monotonically
- * because it accumulates energy. Reuses the violet #a78bfa accent + range-store wiring
- * (via usePowerWattsHistory, shared with PowerLiveChart).
  */
-export function EnergyKwhChart({ serverId }: { serverId: string }) {
+export function useKwhSeries(serverId: string) {
   const readings = useSensorStore((s) => s.readings[serverId]);
   const sensorName = useMemo(() => pickPowerSensorName(readings), [readings]);
   const watts = usePowerWattsHistory(serverId, sensorName);
-  // Tap-triggered tooltip on touch (Wave 7); hover on desktop.
-  const isMobile = useMediaQuery("(max-width: 767px)");
 
-  const kwhSeries = useMemo(() => {
+  const series = useMemo(() => {
     let acc = 0;
     return watts.map((p, i) => {
       if (i === 0 || p.value == null || watts[i - 1].value == null) {
@@ -475,29 +473,38 @@ export function EnergyKwhChart({ serverId }: { serverId: string }) {
       }
       const prev = watts[i - 1];
       const dtHours = (p.time - prev.time) / 3_600_000;
-      // Trapezoidal rule: average of two samples × dt, watts→kWh (÷1000).
       acc += (((p.value + (prev.value as number)) / 2) * dtHours) / 1000;
       return { time: p.time, kwh: acc };
     });
   }, [watts]);
 
+  return { sensorName, series };
+}
+
+/** Cumulative kWh chart: the line only ever rises, because it accumulates energy. */
+export function EnergyKwhChart({ sensorName, series: kwhSeries }: ReturnType<typeof useKwhSeries>) {
+  const { t } = useTranslation();
+  const { formatTime } = useDateTimeFormat();
+  // Tap-triggered tooltip on touch; hover on desktop.
+  const isMobile = useMediaQuery("(max-width: 767px)");
+
   if (!sensorName) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-        No power sensor
+      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        {t("widget.energyNoSensor")}
       </div>
     );
   }
   if (kwhSeries.length < 2) {
     return (
-      <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-        Waiting for data…
+      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        {t("widget.waitingForData")}
       </div>
     );
   }
 
   return (
-    <ResponsiveContainer width="100%" height="100%">
+    <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
       <AreaChart data={kwhSeries} margin={{ top: 4, right: 4, left: 4, bottom: 0 }}>
         <XAxis dataKey="time" hide />
         <YAxis hide domain={["auto", "auto"]} />
@@ -510,11 +517,7 @@ export function EnergyKwhChart({ serverId }: { serverId: string }) {
             fontSize: "12px",
           }}
           labelStyle={{ color: "var(--color-muted-foreground)" }}
-          labelFormatter={(t) =>
-            new Date(Number(t)).toLocaleTimeString(intlLocale(i18n.resolvedLanguage), {
-              hour12: false, hour: "2-digit", minute: "2-digit",
-            })
-          }
+          labelFormatter={(t) => formatTime(Number(t), { seconds: false, clock24: true })}
           formatter={(value) =>
             typeof value === "number" ? [formatKwh(value * 1000), "kWh"] : [String(value ?? "—"), "kWh"]
           }

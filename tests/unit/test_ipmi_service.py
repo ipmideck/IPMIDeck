@@ -654,3 +654,200 @@ async def test_supermicro_partial_zone_reject_folds_not_ok(monkeypatch):
     assert res.kind == "rejected"
     assert res.ccode == "d4"
     assert len(recorded) == 2  # both zones attempted before folding to the worst-of
+
+
+# === the order of the commands sent to one BMC, and the saved sensor list ===
+
+
+class _SlowBMC:
+    """Stands in for ipmitool: records each command and takes a moment to answer."""
+
+    ELIST = "Fan1 | 30h | ok | 7.1 | 2400 RPM\nTemp | 01h | ok | 7.1 | 41 degrees C\n"
+
+    def __init__(self, monkeypatch, seconds: float = 0.0):
+        self.commands: list[str] = []
+        self.sensors = self.ELIST
+        self.with_saved_list = self.ELIST
+        self.failing: str | None = None
+        self.running = 0
+        self.seconds = seconds
+
+        async def create(*argv, **_kwargs):
+            command = " ".join(argv[argv.index("-E") + 1:])
+            self.commands.append(command)
+            return _Answer(self, command)
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+
+    def answer(self, command: str) -> str:
+        if command.startswith("-S") and command.endswith("sdr elist"):
+            return self.with_saved_list
+        if command == "sdr elist":
+            return self.sensors
+        return "Chassis Power is on"
+
+
+class _Answer:
+    def __init__(self, bmc: _SlowBMC, command: str):
+        self.bmc, self.command, self.returncode = bmc, command, None
+
+    async def communicate(self):
+        assert self.bmc.running == 0, "two commands reached the BMC at once"
+        self.bmc.running += 1
+        try:
+            await asyncio.sleep(self.bmc.seconds)
+        finally:
+            self.bmc.running -= 1
+        failed = self.bmc.failing is not None and self.bmc.failing in self.command
+        self.returncode = 1 if failed else 0
+        return self.bmc.answer(self.command).encode(), b""
+
+    def kill(self):
+        self.returncode = -9
+
+    async def wait(self):
+        return self.returncode
+
+
+_BMC_LOGIN = ("192.0.2.10", "u", "p")
+
+
+async def test_a_fan_change_goes_ahead_of_the_waiting_reads(monkeypatch):
+    bmc = _SlowBMC(monkeypatch, seconds=0.02)
+    svc = LocalIPMIService()
+
+    async def change():
+        await svc.set_fan_mode(*_BMC_LOGIN, manual=True)
+        await svc.set_fan_speed(*_BMC_LOGIN, 40)
+
+    reads = [
+        asyncio.create_task(read(*_BMC_LOGIN))
+        for read in (svc.get_fru, svc.get_sel_info, svc.get_power_status)
+    ]
+    await asyncio.sleep(0.005)  # The first read is under way, the others are waiting.
+    await asyncio.gather(change(), *reads)
+
+    assert bmc.commands[0] == "fru print"
+    assert [c.split()[0] for c in bmc.commands[1:3]] == ["raw", "raw"]
+    assert sorted(bmc.commands[3:]) == ["chassis power status", "sel info"]
+
+
+async def test_a_cancelled_change_does_not_hold_the_reads_back(monkeypatch):
+    bmc = _SlowBMC(monkeypatch, seconds=0.02)
+    svc = LocalIPMIService()
+    first = asyncio.create_task(svc.get_fru(*_BMC_LOGIN))
+    await asyncio.sleep(0.005)
+    change = asyncio.create_task(svc.set_fan_speed(*_BMC_LOGIN, 40))
+    await asyncio.sleep(0.005)
+    change.cancel()
+    await first
+    assert await asyncio.wait_for(svc.get_power_status(*_BMC_LOGIN), timeout=1) == "on"
+    assert bmc.commands == ["fru print", "chassis power status"]
+
+
+async def _read_sensors(svc) -> list[str]:
+    names = [s["name"] for s in await svc.get_sensor_readings(*_BMC_LOGIN)]
+    if saving := svc._sensor_lists["192.0.2.10"].saving:
+        await saving
+    return names
+
+
+async def test_later_reads_use_the_saved_sensor_list(monkeypatch):
+    bmc = _SlowBMC(monkeypatch)
+    svc = LocalIPMIService()
+    assert await _read_sensors(svc) == ["Fan1", "Temp"]
+    await svc.get_sel(*_BMC_LOGIN)  # The copy has not been tried yet.
+    assert await _read_sensors(svc) == ["Fan1", "Temp"]
+    await svc.get_sel(*_BMC_LOGIN)
+
+    path = svc._sensor_lists["192.0.2.10"].path
+    assert bmc.commands == [
+        "sdr elist", f"sdr dump {path}", "sel elist",
+        f"-S {path} sdr elist", f"-S {path} sel elist",
+    ]
+
+
+async def test_a_read_that_starts_while_the_list_is_being_saved_uses_it(monkeypatch):
+    bmc = _SlowBMC(monkeypatch, seconds=0.01)
+    svc = LocalIPMIService()
+    await svc.get_sensor_readings(*_BMC_LOGIN)
+    assert len(await svc.get_sensor_readings(*_BMC_LOGIN)) == 2
+    assert [c.split()[0] for c in bmc.commands] == ["sdr", "sdr", "-S"]
+
+
+async def test_a_saved_list_that_loses_a_sensor_is_put_aside(monkeypatch):
+    """ipmitool reports success on a damaged list and leaves out what it could not read."""
+    bmc = _SlowBMC(monkeypatch)
+    bmc.with_saved_list = "Fan1 | 30h | ok | 7.1 | 2400 RPM\n"
+    svc = LocalIPMIService()
+    await _read_sensors(svc)
+    assert await _read_sensors(svc) == ["Fan1", "Temp"]
+    bmc.commands.clear()
+    assert await _read_sensors(svc) == ["Fan1", "Temp"]
+    assert bmc.commands == ["sdr elist"]
+
+
+async def test_a_processor_without_a_reading_does_not_put_the_list_aside(monkeypatch):
+    """Without a temperature it goes by the BMC's own name, but it is the same sensor."""
+    bmc = _SlowBMC(monkeypatch)
+    bmc.sensors = "Temp | 01h | ok | 3.1 | 41 degrees C\n"
+    bmc.with_saved_list = "Temp | 01h | ns | 3.1 | No Reading\n"
+    svc = LocalIPMIService()
+    assert await _read_sensors(svc) == ["CPU 1"]
+    assert await _read_sensors(svc) == ["Temp"]
+    bmc.commands.clear()
+    await _read_sensors(svc)
+    assert bmc.commands[0].startswith("-S")
+
+
+@pytest.mark.parametrize("failing", ["sdr dump", "-S"])
+async def test_reads_stay_in_full_when_the_list_cannot_be_used(monkeypatch, failing):
+    bmc = _SlowBMC(monkeypatch)
+    bmc.failing = failing
+    svc = LocalIPMIService()
+    await _read_sensors(svc)
+    if failing == "-S":
+        with pytest.raises(RuntimeError):
+            await _read_sensors(svc)
+    bmc.commands.clear()
+    assert await _read_sensors(svc) == ["Fan1", "Temp"]
+    assert bmc.commands == ["sdr elist"]
+
+
+async def test_a_bmc_that_stops_answering_keeps_its_saved_list(monkeypatch):
+    bmc = _SlowBMC(monkeypatch)
+    svc = LocalIPMIService()
+    await _read_sensors(svc)
+    await _read_sensors(svc)
+    bmc.failing = "elist"
+    with pytest.raises(RuntimeError):
+        await _read_sensors(svc)
+    bmc.failing = None
+    bmc.commands.clear()
+    await _read_sensors(svc)
+    assert bmc.commands[0].startswith("-S")
+
+
+async def test_switching_the_server_on_or_off_puts_the_list_aside(monkeypatch):
+    bmc = _SlowBMC(monkeypatch)
+    svc = LocalIPMIService()
+    await _read_sensors(svc)
+    await svc.get_power_status(*_BMC_LOGIN)  # The first answer is not a change.
+    assert svc._sensor_lists["192.0.2.10"].path
+    bmc.answer = lambda _command: "Chassis Power is off"
+    await svc.get_power_status(*_BMC_LOGIN)
+    del bmc.answer
+    bmc.commands.clear()
+    await _read_sensors(svc)
+    assert bmc.commands == ["sdr elist"]
+
+
+async def test_the_list_is_saved_again_after_a_while(monkeypatch):
+    bmc = _SlowBMC(monkeypatch)
+    svc = LocalIPMIService()
+    await _read_sensors(svc)
+    svc._sensor_lists["192.0.2.10"].until = 0.0
+    bmc.sensors = bmc.with_saved_list = bmc.ELIST + "Fan2 | 31h | ok | 7.1 | 2500 RPM\n"
+    bmc.commands.clear()
+    assert await _read_sensors(svc) == ["Fan1", "Temp", "Fan2"]
+    assert [c.rsplit(" ", 1)[0] for c in bmc.commands] == ["sdr", "sdr dump"]

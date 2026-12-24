@@ -10,19 +10,39 @@
 
 import { MetricWidget } from "@/modules/sensors/widgets/MetricWidget";
 import { SensorChart, SensorChartHeaderActions } from "@/modules/sensors/widgets/SensorChart";
-import { VoltagesWidget } from "@/modules/sensors/widgets/VoltagesWidget";
+import { VoltagesWidget, VoltagesHeaderActions, type VoltagesView } from "@/modules/sensors/widgets/VoltagesWidget";
+import { ServersHeaderActions, ServersWidget } from "@/modules/sensors/widgets/ServersWidget";
+import { RecentEventsWidget, RecentEventsHeaderActions } from "@/modules/sel/widgets/RecentEventsWidget";
 import { PowerStatusWidget } from "@/modules/power/widgets/PowerStatusWidget";
 import { PowerControlsWidget, PowerControlsHeaderActions } from "@/modules/power/widgets/PowerControlsWidget";
 import { PowerStatsWidget, PowerStatsHeaderActions } from "@/modules/power/widgets/PowerStatsWidget";
 import { EnergyCostWidget, EnergyCostHeaderActions } from "@/modules/power/widgets/EnergyCostWidget";
 import { PsuRedundancyWidget } from "@/modules/power/widgets/PsuRedundancyWidget";
 import { FanPilotStatusWidget } from "@/modules/fanpilot/widgets/FanPilotStatusWidget";
+import { CHART_TYPE_LABEL, type ChartType } from "@/modules/sensors/sensorUtils";
 import type { WidgetLayout } from "@/stores/layout-store";
 import { useModuleStore } from "@/stores/module-store";
 import i18n from "@/i18n";
+import { moduleName } from "@/lib/moduleNames";
 import type { TFunction } from "i18next";
 import type { LucideIcon } from "lucide-react";
-import { PowerOff, LayoutGrid as LayoutGridIcon, LineChart as LineChartIcon, Thermometer, Fan, Zap } from "lucide-react";
+import {
+  Activity,
+  ChartColumn,
+  Coins,
+  Fan,
+  Gauge,
+  LayoutGrid as LayoutGridIcon,
+  LineChart as LineChartIcon,
+  List,
+  Plug,
+  Power,
+  PowerOff,
+  Server,
+  SlidersHorizontal,
+  Thermometer,
+  Zap,
+} from "lucide-react";
 
 interface WidgetProps {
   serverId: string;
@@ -88,16 +108,24 @@ const WIDGET_MAP: Record<
       ),
     };
   },
-  "sensors-voltages": ({ serverId, config, onConfigChange }) => ({
-    body: (
-      <VoltagesWidget
-        serverId={serverId}
-        hiddenSensors={(config?.hiddenSensors as string[]) || undefined}
-        onHiddenChange={
-          onConfigChange ? (hidden) => onConfigChange({ hiddenSensors: hidden }) : undefined
-        }
-      />
-    ),
+  "sensors-voltages": ({ serverId, config, onConfigChange }) => {
+    const props = {
+      serverId,
+      hiddenSensors: (config?.hiddenSensors as string[]) || undefined,
+      onHiddenChange: onConfigChange
+        ? (hidden: string[]) => onConfigChange({ hiddenSensors: hidden })
+        : undefined,
+      view: (config?.view as VoltagesView) || "list",
+      onViewChange: onConfigChange
+        ? (view: VoltagesView) => onConfigChange({ view })
+        : undefined,
+    };
+    return { body: <VoltagesWidget {...props} />, headerActions: <VoltagesHeaderActions {...props} /> };
+  },
+  "sensors-servers": () => ({ body: <ServersWidget />, headerActions: <ServersHeaderActions /> }),
+  "sel-recent": ({ serverId }) => ({
+    body: <RecentEventsWidget serverId={serverId} />,
+    headerActions: <RecentEventsHeaderActions serverId={serverId} />,
   }),
   "power-status": ({ serverId }) => ({
     body: <PowerStatusWidget serverId={serverId} />,
@@ -148,6 +176,24 @@ const WIDGET_MAP: Record<
 
 export const SUPPORTED_WIDGET_IDS = new Set(Object.keys(WIDGET_MAP));
 
+/** Widgets about every server at once: no server to choose, and no server colour on the card. */
+export const ALL_SERVERS_WIDGET_IDS = new Set(["sensors-servers"]);
+
+/** Shown in the catalog, so a widget can be spotted without reading every name. */
+export const WIDGET_ICON: Record<string, LucideIcon> = {
+  "sensors-metric": Gauge,
+  "sensors-chart": LineChartIcon,
+  "sensors-voltages": Activity,
+  "sensors-servers": Server,
+  "sel-recent": List,
+  "power-status": Power,
+  "power-controls": SlidersHorizontal,
+  "power-stats": ChartColumn,
+  "power-energy-cost": Coins,
+  "power-psu-redundancy": Plug,
+  "fanpilot-status": Fan,
+};
+
 export function isWidgetSupported(widgetId: string): boolean {
   return SUPPORTED_WIDGET_IDS.has(widgetId);
 }
@@ -161,7 +207,7 @@ export function renderWidget(
   if (!renderer) {
     return {
       body: (
-        <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+        <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
           {i18n.t("widget.unknownWidget", { id: layout.widget_id })}
         </div>
       ),
@@ -180,7 +226,9 @@ function DisabledPlaceholder({ moduleId }: { moduleId: string }) {
       <PowerOff className="mb-2 h-5 w-5" />
       <p>{i18n.t("widget.moduleDisabled")}</p>
       <p className="mt-1 text-xs">
-        {i18n.t("widget.moduleDisabledHint", { module: moduleId })}
+        {i18n.t("widget.moduleDisabledHint", {
+          module: moduleName(i18n.t, moduleId, moduleId),
+        })}
       </p>
     </div>
   );
@@ -212,10 +260,10 @@ export function getWidgetTitle(layout: WidgetLayout, t: TFunction): string {
   // translated generic. The chart "type" is an app-defined axis, translated below.
   const titles: Record<string, string> = {
     "sensors-metric": (layout.config?.sensor as string) || t("widget.titleSensor"),
-    "sensors-chart": t("widget.titleChart", {
-      type: (layout.config?.type as string) || t("widget.titleChartDefault"),
-    }),
+    "sensors-chart": t(CHART_TYPE_LABEL[(layout.config?.type as ChartType) ?? "temperature"]),
     "sensors-voltages": t("widget.titleVoltages"),
+    "sensors-servers": t("widget.titleAllServers"),
+    "sel-recent": t("widget.titleRecentEvents"),
     "power-status": t("widget.titlePower"),
     "power-controls": t("widget.titlePowerControl"),
     "power-stats": t("widget.titlePowerStats"),
@@ -264,6 +312,20 @@ export const WIDGET_VIEWS: Record<string, ViewOption[]> = {
       value: "chart",
       labelKey: "widget.viewLiveChart",
       descKey: "widget.viewLiveChartDesc",
+      icon: LineChartIcon,
+    },
+  ],
+  "sensors-voltages": [
+    {
+      value: "list",
+      labelKey: "widget.viewVoltageList",
+      descKey: "widget.viewVoltageListDesc",
+      icon: List,
+    },
+    {
+      value: "chart",
+      labelKey: "widget.viewVoltageChart",
+      descKey: "widget.viewVoltageChartDesc",
       icon: LineChartIcon,
     },
   ],

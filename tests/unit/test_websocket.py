@@ -90,3 +90,22 @@ async def test_sessions_returns_copies_not_internal():
     second = mgr.sessions()
     assert second[0]["ip"] == "10.0.0.5"  # internal state unaffected
     assert second[0] is not first[0]  # fresh dict each call
+
+
+async def test_reachability_is_replayed_to_a_new_browser_until_the_server_is_deleted():
+    """A browser opened after a server went away still learns that it does not answer."""
+    import json
+
+    mgr = WebSocketManager()
+    await mgr.broadcast_server_status("srv-1", False)
+
+    ws = _FakeWS()
+    await mgr.connect(ws)
+    assert [json.loads(m) for m in ws.sent] == [
+        {"type": "server_status", "server_id": "srv-1", "is_online": False}
+    ]
+
+    mgr.clear_server("srv-1")
+    late = _FakeWS()
+    await mgr.connect(late)
+    assert late.sent == []

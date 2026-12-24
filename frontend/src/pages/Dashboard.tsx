@@ -47,7 +47,7 @@ export default function Dashboard() {
         <button
           onClick={() => setCatalogOpen(true)}
           data-tour="add-widget"
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors"
+          className="inline-flex min-h-(--control-min) items-center justify-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors md:min-h-8"
         >
           <Plus className="h-3.5 w-3.5" />
           {t("widget.addWidget")}
@@ -57,16 +57,16 @@ export default function Dashboard() {
           aria-label={editMode ? t("dashboard.editExitAria") : t("dashboard.editEnterAria")}
           title={editMode ? t("dashboard.editExitTitle") : t("dashboard.editEnterTitle")}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors",
+            "inline-flex min-h-(--control-min) items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold transition-colors md:min-h-8",
             editMode
-              ? "border-primary bg-primary/10 text-primary"
+              ? "border-link bg-link/10 text-link"
               : "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
           )}
         >
           <Pencil className="h-3.5 w-3.5" />
           {editMode ? t("dashboard.editExit") : t("dashboard.editEnter")}
         </button>
-        <div className="flex items-center gap-1 rounded-md bg-muted p-0.5">
+        <div className="flex items-center justify-center gap-1 rounded-md bg-muted p-0.5">
           {(
             [
               ["dashboard.rangeLive", "live"],
@@ -77,6 +77,8 @@ export default function Dashboard() {
           ).map(([labelKey, value]) => (
             <button
               key={value}
+              type="button"
+              aria-pressed={range === value}
               onClick={() => setRange(value)}
               className={cn(
                 // 44px tap floor below md: (Wave 7 — 04-W7-01); compact on desktop.
@@ -94,7 +96,7 @@ export default function Dashboard() {
       {/* D-06: the warm canvas frames the lifted surfaces. A max-width keeps the
           board from sprawling on ultrawide/wall displays while the generous top
           padding gives the first row of tiles room to breathe (rhythm, not flatness). */}
-      <div className="flex-1 overflow-auto px-6 pb-6 pt-7">
+      <div className="flex-1 overflow-auto px-4 pb-6 pt-5 sm:px-6">
         <div className="mx-auto w-full max-w-[1600px]">
         {hasWidgets && hasServers ? (
           <WidgetGrid />

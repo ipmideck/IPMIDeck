@@ -7,6 +7,8 @@ representative discrete line is included to assert those are excluded from numer
 
 from __future__ import annotations
 
+import pytest
+
 from backend.core.ipmi_service import _parse_sdr_elist
 
 # Real R720 sdr elist value-bearing lines + one discrete (no numeric reading) line.
@@ -129,3 +131,19 @@ def test_extra_disambiguation_fields_preserved():
     entities = {t["entity"] for t in cpu_temps}
     # The two CPUs live on different entities (3.1 / 3.2) in the raw dump
     assert entities == {"3.1", "3.2"}
+
+
+@pytest.mark.parametrize("printed,line,state", [
+    ("ok", "3.1 | 45 degrees C", "ok"),
+    ("unc", "3.1 | 78 degrees C", "warning"),
+    ("ucr", "3.1 | 88 degrees C", "critical"),
+    ("unr", "3.1 | 95 degrees C", "critical"),
+    ("cr", "3.1 | 88 degrees C", "critical"),
+    ("lnc", "7.1 | 600 RPM", "warning"),
+    ("lcr", "7.1 | 240 RPM", "critical"),
+    ("lcr", "7.1 | 2 degrees C", "warning"),  # cold is not a heat alarm
+    ("ns", "3.1 | No Reading", "ns"),
+])
+def test_a_reading_past_a_limit_has_the_state_the_app_colours(printed, line, state):
+    [sensor] = _parse_sdr_elist(f"Sensor | 0Eh | {printed} | {line}")
+    assert sensor["status"] == state

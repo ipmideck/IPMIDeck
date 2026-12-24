@@ -78,7 +78,8 @@ class _FakeDB:
         self._config[key] = value
 
     async def fetchall(self, sql, params=()):
-        # The only fetchall the resume helper issues is the intent-row SELECT.
+        if "FROM fan_layouts" in sql:
+            return []  # no fan recognition was interrupted
         return list(self._intent_rows)
 
     async def fetchone(self, sql, params=()):

@@ -4,14 +4,14 @@ These read the hand-authored Dell-flavor raw ipmitool fixtures created in 03-01
 (tests/fixtures/ipmi/*.txt) and feed them to the three module-level parsers in
 backend.core.ipmi_service. They assert the ACTUAL current structured output.
 
-The sdr/fru assertions are correctness claims (verified against source). The sel
-assertions are a REGRESSION LOCK of CURRENT (BUGGY) behavior — see the docstring on
-test_sel_field_mapping_locks_current_buggy_behavior below. Parsers are NOT modified here.
+All of them are correctness claims, verified against the ipmitool source.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+
+import pytest
 
 from backend.core.ipmi_service import (
     _infer_severity,
@@ -108,32 +108,76 @@ def test_sel_three_events_parsed():
     assert [e["event_id"] for e in events] == ["1", "2", "3"]
 
 
-def test_sel_field_mapping_locks_current_buggy_behavior():
-    # REGRESSION LOCK (03-RESEARCH Open Question 4 / REVIEWS MED #13): _parse_sel maps parts[2]
-    # (the TIME token) to sensor_name — this is a KNOWN-WRONG column mapping. These assertions
-    # LOCK CURRENT (BUGGY) BEHAVIOR so a future change is deliberate; they DO NOT assert the
-    # parser is correct. Do NOT "fix" the parser without user sign-off; if corrected later,
-    # update these assertions intentionally.
-    #
-    # Raw row: "   1 | 01/15/2026 | 08:30:00 | Temperature #0x0e | Upper Critical going high"
-    #          parts[0]="1" parts[1]="01/15/2026" parts[2]="08:30:00" parts[3]="Temperature #0x0e"
-    # The TIME token (parts[2]) lands in sensor_name; the real sensor name lands in event_type.
-    events = _parse_sel((FIX / "sel_elist_dell.txt").read_text())
-    first = events[0]
-    assert first["event_id"] == "1"
-    assert first["timestamp"] == "01/15/2026"
-    # BUG-LOCK: sensor_name is the TIME token, not the actual sensor "Temperature #0x0e".
-    assert first["sensor_name"] == "08:30:00"
-    assert first["event_type"] == "Temperature #0x0e"
-    assert first["description"] == "Upper Critical going high"
+def _only_event(line: str) -> dict:
+    events = _parse_sel(line + "\n")
+    assert len(events) == 1
+    return events[0]
 
 
-def test_sel_failure_row_inferred_critical():
-    """The "Failure detected" row is severity "critical" via _infer_severity."""
-    events = _parse_sel((FIX / "sel_elist_dell.txt").read_text())
-    failure = [e for e in events if "Failure" in e["description"]]
-    assert len(failure) == 1
-    assert failure[0]["severity"] == "critical"
+def test_sel_columns():
+    """Date and time are one value, and the sensor, the event and the reading have their own."""
+    event = _only_event(
+        "  1f | 01/15/2026 | 08:30:00 CET | Temperature #0x0e | Upper Critical going high"
+        " | Asserted | Reading 91 > Threshold 85 degrees C"
+    )
+    assert event == {
+        "event_id": "1f",
+        "timestamp": "01/15/2026 08:30:00 CET",
+        "sensor_name": "Temperature #0x0e",
+        "event_type": "Upper Critical going high",
+        "description": "Reading 91 > Threshold 85 degrees C",
+        "severity": "critical",
+    }
+
+
+def test_sel_line_without_a_direction():
+    event = _parse_sel((FIX / "sel_elist_dell.txt").read_text())[2]
+    assert event["sensor_name"] == "Power Supply #0x70"
+    assert event["event_type"] == "Failure detected"
+    assert event["description"] == ""
+    assert event["severity"] == "critical"
+
+
+@pytest.mark.parametrize(
+    ("line", "timestamp", "sensor", "event_type"),
+    [
+        ("1 |  Pre-Init  |0000000012| Fan Fan1 | Lower Critical going low  | Asserted",
+         "Pre-Init", "Fan Fan1", "Lower Critical going low"),
+        ("2 | Unspecified | Unspecified | Power Supply PS1 | Power Supply AC lost | Asserted",
+         "Unspecified", "Power Supply PS1", "Power Supply AC lost"),
+        ("3 | Linux kernel panic: Fatal exc", "", "System", "Linux kernel panic"),
+        ("4 | OEM record e0 | 000000000000", "", "OEM record e0", "000000000000"),
+        ("5 | 01/15/2026 | 08:30:00 | OEM record c1 | 000137 | 0100000000",
+         "01/15/2026 08:30:00", "OEM record c1", "000137"),
+    ],
+)
+def test_sel_unusual_lines_are_kept(line, timestamp, sensor, event_type):
+    event = _only_event(line)
+    assert event["timestamp"] == timestamp
+    assert event["sensor_name"] == sensor
+    assert event["event_type"] == event_type
+
+
+@pytest.mark.parametrize(
+    ("event", "severity"),
+    [
+        ("Upper Critical going high | Asserted", "critical"),
+        ("Upper Non-recoverable going high | Asserted", "critical"),
+        ("Uncorrectable ECC | Asserted", "critical"),
+        ("IERR | Asserted", "critical"),
+        ("Upper Non-critical going high | Asserted", "warning"),
+        ("Correctable ECC | Asserted", "warning"),
+        ("Redundancy Lost | Asserted", "warning"),
+        ("Power Supply AC lost | Asserted", "warning"),
+        ("Upper Critical going high | Deasserted", "info"),
+        ("Upper Critical going low  | Asserted", "info"),
+        ("Lower Non-critical going high | Asserted", "info"),
+        ("Fully Redundant | Asserted", "info"),
+        ("Log area reset/cleared | Asserted", "info"),
+    ],
+)
+def test_sel_severity(event, severity):
+    assert _only_event(f"1 | 01/15/2026 | 08:30:00 | Some sensor | {event}")["severity"] == severity
 
 
 def test_infer_severity_levels():

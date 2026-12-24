@@ -17,6 +17,7 @@ import { NotificationsSection } from "@/pages/settings/NotificationsSection";
 import { EnergySection } from "@/pages/settings/EnergySection";
 import { AppearanceSection } from "@/pages/settings/AppearanceSection";
 import { SystemSection } from "@/pages/settings/SystemSection";
+import { CatalogSection } from "@/pages/settings/CatalogSection";
 import { AboutSection } from "@/pages/settings/AboutSection";
 
 const DEFAULT_SECTION: SettingsSectionId = "servers";
@@ -31,7 +32,7 @@ function parseSection(pathname: string): SettingsSectionId | null {
 
 /**
  * Two-pane Settings shell (D-13 / brief verbatim). Left section rail + right
- * URL-routed panel, 7 sections, default landing Servers. On mobile (<768px) it
+ * URL-routed panel, 8 sections, default landing Servers. On mobile (<768px) it
  * is a URL-driven master-detail: bare /settings is the section list; tapping a
  * row navigates to /settings/<section>; in-panel back returns to the list via
  * history. The shell owns the cross-section state (Context) so panels stay
@@ -46,7 +47,8 @@ export default function SettingsPage() {
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
-  const isMobile = useMediaQuery("(max-width: 767px)");
+  // Next to the app's own menu, a tablet has no room for the list of sections and a section.
+  const isMobile = useMediaQuery("(max-width: 1023px)");
 
   const online = useBackendOnline();
   const offlineTip = online ? undefined : t("header.backendDisconnected");
@@ -57,10 +59,11 @@ export default function SettingsPage() {
   const [certPath, setCertPath] = useState("");
   const [keyPath, setKeyPath] = useState("");
 
-  // Live backend version for the About section (zero-drift, /api/health).
+  // Live backend version for the About section (zero-drift). Read from /api/config:
+  // the public health endpoint reports liveness only and no longer carries the version.
   const [appVersion, setAppVersion] = useState<string | null>(null);
   useEffect(() => {
-    get<{ version: string }>("/api/health")
+    get<{ version: string }>("/api/config")
       .then((h) => setAppVersion(h.version))
       .catch(() => { /* leave null -> render the — placeholder */ });
   }, []);
@@ -130,6 +133,7 @@ export default function SettingsPage() {
       case "energy": return <EnergySection headingRef={headingRef} />;
       case "appearance": return <AppearanceSection headingRef={headingRef} />;
       case "system": return <SystemSection headingRef={headingRef} />;
+      case "catalog": return <CatalogSection headingRef={headingRef} />;
       case "about": return <AboutSection headingRef={headingRef} />;
     }
   };
@@ -157,11 +161,11 @@ export default function SettingsPage() {
       <SettingsContext.Provider value={ctx}>
         <Header title={activeLabel ? t(activeLabel) : t("nav.settings")} />
         <div className="flex-1 overflow-auto p-4">
-          <div className="mx-auto max-w-xl">
+          <div className={cn("mx-auto", activeSection !== "catalog" && "max-w-xl")}>
             <button
               type="button"
               onClick={() => navigate("/settings")}
-              className="mb-4 inline-flex items-center gap-1 rounded-md px-2 py-2 text-sm font-medium text-muted-foreground hover:bg-muted min-h-[--control-min]"
+              className="mb-4 inline-flex items-center gap-1 rounded-md px-2 py-2 text-sm font-medium text-muted-foreground hover:bg-muted min-h-(--control-min)"
             >
               <ChevronLeft className="h-4 w-4" aria-hidden="true" />
               {t("settings.sections.backToList")}
@@ -177,14 +181,20 @@ export default function SettingsPage() {
   return (
     <SettingsContext.Provider value={ctx}>
       <Header title={t("nav.settings")} />
-      <div className="flex-1 overflow-auto">
-        <div className="mx-auto flex w-full max-w-5xl gap-8 px-6 py-8">
+      <div className="flex-1 overflow-auto [scrollbar-gutter:stable]">
+        {/* The page widens for the drawings only: elsewhere the rail and its section stay close. */}
+        <div
+          className={cn(
+            "mx-auto flex w-full gap-8 px-6 py-8 transition-[max-width] duration-200 motion-reduce:transition-none",
+            activeSection === "catalog" ? "max-w-full xl:h-full xl:min-h-[40rem] xl:pb-6" : "max-w-5xl"
+          )}
+        >
           {/* Subordinate section rail (~220px) — sticky, no card/border box. */}
           <aside className="sticky top-8 hidden w-[200px] shrink-0 self-start md:block lg:w-[220px]">
             <SectionRail active={activeSection} onSelect={goToSection} variant="desktop" />
           </aside>
           {/* Content panel. */}
-          <div className="min-w-0 flex-1">
+          <div className={cn("min-w-0 flex-1", activeSection === "catalog" && "flex flex-col")}>
             {activeSection && renderPanel(activeSection)}
           </div>
         </div>

@@ -139,9 +139,9 @@ async def test_recovery_realigns_fanpilot_intent(monkeypatch):
     realign = _intent_realign_updates(db)
     assert realign, "recovery must realign fan_desired_mode for a recovered fanpilot server"
     assert any(
-        "fan_desired_mode = 'auto'" in sql and "fan_desired_mode = 'fanpilot'" in sql
+        "fan_desired_mode = 'auto'" in sql and "fan_desired_mode IN ('fanpilot', 'groups')" in sql
         for sql in realign
-    ), "the realignment UPDATE must be SCOPED WHERE fan_desired_mode = 'fanpilot'"
+    ), "the realignment UPDATE must be SCOPED to the modes the loop drives"
     # The unconditional fanpilot_enabled=0 anchor still runs as a SEPARATE statement.
     assert _enabled_updates(db), "the fanpilot_enabled=0 idempotency anchor must still run"
 
@@ -158,7 +158,7 @@ async def test_recovery_never_unconditionally_clears_manual_pin(monkeypatch):
         {"fanpilot.failsafe_mode": "fixed", "fanpilot.failsafe_speed": "100"},
     )
     for sql in _intent_realign_updates(db):
-        assert "fan_desired_mode = 'fanpilot'" in sql, (
+        assert "fan_desired_mode IN ('fanpilot', 'groups')" in sql, (
             "an unscoped fan_desired_mode='auto' UPDATE would wipe a deliberate 'manual' pin "
             f"(GPU-cook regression); offending SQL: {sql!r}"
         )
@@ -249,6 +249,34 @@ async def test_persistence_preserved_bmc_auto(monkeypatch):
     assert state["speed_pct"] is None
 
 
+async def test_recovery_tells_open_pages_that_fanpilot_stopped(monkeypatch):
+    """The dashboard must not keep showing "FanPilot active" after the fail-safe."""
+    ws = _LoopWS()
+    real_install = _install
+
+    def _install_with_ws(config, ipmi):
+        db, ipmi, prev = real_install(config, ipmi)
+        set_ctx(ModuleContext(db=db, ipmi=ipmi, ws=ws, config=None))
+        return db, ipmi, prev
+
+    monkeypatch.setitem(globals(), "_install", _install_with_ws)
+    await _run_recovery(
+        monkeypatch, {"fanpilot.failsafe_mode": "fixed", "fanpilot.failsafe_speed": "80"}
+    )
+    assert [(s["mode"], s["speed_pct"]) for s in ws.status] == [("manual", 80)]
+
+
+async def test_recovery_survives_a_failing_announcement(monkeypatch):
+    """The message to the pages is display only: it must not break the fail-safe."""
+
+    class _BrokenWS:
+        async def broadcast_fanpilot_status(self, **_kwargs):
+            raise RuntimeError("socket gone")
+
+    ctx = ModuleContext(db=None, ipmi=None, ws=_BrokenWS(), config=None)
+    await fp_tasks.announce_state(ctx, "srv-1")
+
+
 # === D-14: monitoring-only vendors are SKIPPED in the loop (one alert, no config mutation,
 # auto-resume on vendor change). These drive the REAL fanpilot_loop for N ticks against a fake
 # ctx, stopping the loop from its end-of-tick sleep (the only asyncio.wait_for with timeout==30;
@@ -279,7 +307,10 @@ class _LoopWS:
         )
 
     async def broadcast_fanpilot_status(self, server_id, mode, profile, speed_pct, source_temp):
-        self.status.append({"server_id": server_id, "mode": mode, "speed_pct": speed_pct})
+        self.status.append(
+            {"server_id": server_id, "mode": mode, "speed_pct": speed_pct,
+             "source_temp": source_temp}
+        )
 
 
 class _LoopIPMI:
@@ -306,8 +337,13 @@ class _LoopIPMI:
 class _LoopDB:
     """Fake DB for the whole loop: dispatch fetchall by SQL, fetchone -> a fresh sensor reading."""
 
-    def __init__(self, servers: list[dict], config: dict | None = None) -> None:
+    def __init__(
+        self, servers: list[dict], config: dict | None = None, readings: dict | None = None
+    ) -> None:
         self._servers = servers
+        # Optional per-sensor answers (sensor name -> row dict, or None for no row). When unset,
+        # every sensor_readings lookup answers one fresh row holding sensor_value.
+        self._readings = readings
         self._config = config or {}
         self.executed: list[tuple[str, tuple]] = []
         self.commits = 0
@@ -329,6 +365,8 @@ class _LoopDB:
 
     async def fetchone(self, sql, params=()):
         if "FROM sensor_readings" in sql:
+            if self._readings is not None:
+                return self._readings.get(params[1])
             return {"value": self.sensor_value, "timestamp": _fresh_iso()}
         return None
 
@@ -351,20 +389,21 @@ def _reset_loop_state() -> None:
     for name in (
         "_last_online_state", "_controllers", "_garbage_counts", "_source_last_seen",
         "_pending_readback", "_last_commanded_speed", "_last_state", "_monitoring_only_alerted",
+        "_curve_problem_alerted",
     ):
         m = getattr(fp_tasks, name, None)
         if isinstance(m, dict):
             m.clear()
 
 
-async def _drive_loop(monkeypatch, servers, n_ticks, on_tick=None, config=None):
+async def _drive_loop(monkeypatch, servers, n_ticks, on_tick=None, config=None, readings=None):
     """Run the REAL fanpilot_loop for exactly n_ticks, stopping from the end-of-tick sleep.
 
     on_tick(tick_number) runs BETWEEN ticks (from the timeout==30 sleep hook) so a test can
     mutate a server row (e.g. switch vendor to 'dell') to exercise auto-resume.
     """
     _reset_loop_state()
-    db = _LoopDB(servers, config)
+    db = _LoopDB(servers, config, readings)
     ipmi = _LoopIPMI()
     ws = _LoopWS()
     try:

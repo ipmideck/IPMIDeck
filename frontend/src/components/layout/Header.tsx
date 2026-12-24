@@ -1,16 +1,23 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { LogOut, Menu, MoreVertical, Wifi, WifiOff, RotateCw } from "lucide-react";
+import { LogOut, Menu, MoreVertical, Terminal, Wifi, WifiOff, RotateCw } from "lucide-react";
+import { useCommandStore } from "@/stores/command-store";
 import { useServerStore } from "@/stores/server-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { useConnectionStore, type WSStatus } from "@/stores/connection-store";
 import { post } from "@/api/client";
 import { cn } from "@/lib/utils";
+import { AnchoredMenu } from "@/components/common/AnchoredMenu";
 import { MobileNavDrawer } from "./MobileNavDrawer";
 
 interface HeaderProps {
   title: string;
+  /** For a page about every server: the current one is not named in front of the title. */
+  allServers?: boolean;
+  /** A live value of the page. Always visible: it is not an action, so not in the phone menu. */
+  readout?: React.ReactNode;
+  /** Page actions: in the bar from sm:, in the "more actions" menu on a phone. */
   children?: React.ReactNode;
 }
 
@@ -34,7 +41,7 @@ function ConnectionBadge({ status }: { status: WSStatus }) {
   return (
     <div
       className={cn(
-        "flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium",
+        "flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium",
         tone
       )}
     >
@@ -52,7 +59,7 @@ function ConnectionBadge({ status }: { status: WSStatus }) {
   );
 }
 
-export function Header({ title, children }: HeaderProps) {
+export function Header({ title, allServers = false, readout, children }: HeaderProps) {
   const { t } = useTranslation();
   // Read from the global connection store. The WebSocket itself is hoisted to
   // PageLayout so we don't open a new socket every time the user navigates.
@@ -61,23 +68,15 @@ export function Header({ title, children }: HeaderProps) {
     s.servers.find((srv) => srv.id === s.contextServerId)
   );
 
-  // Wave 7 mobile chrome: hamburger opens the MobileNavDrawer below md:; the page
+  const logOpen = useCommandStore((s) => s.isOpen);
+  const toggleLog = useCommandStore((s) => s.toggle);
+
+  // Mobile chrome: hamburger opens the MobileNavDrawer below md:; the page
   // action buttons (passed via children) collapse into a kebab dropdown below sm:.
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [kebabOpen, setKebabOpen] = useState(false);
-  const kebabRef = useRef<HTMLDivElement>(null);
-
-  // Close the kebab dropdown on outside click.
-  useEffect(() => {
-    if (!kebabOpen) return;
-    function handleClick(e: MouseEvent) {
-      if (kebabRef.current && !kebabRef.current.contains(e.target as Node)) {
-        setKebabOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
-  }, [kebabOpen]);
+  const kebabRef = useRef<HTMLButtonElement>(null);
+  const closeKebab = useCallback(() => setKebabOpen(false), []);
 
   // Logout (D-11): rendered inside Header so it appears on EVERY page. Gated on
   // authEnabled && authenticated — hidden in open-access mode (nothing to log out of).
@@ -95,7 +94,7 @@ export function Header({ title, children }: HeaderProps) {
 
   return (
     <header className="flex h-[52px] items-center justify-between border-b border-border bg-card px-4 sm:px-6 shrink-0">
-      <div className="flex min-w-0 items-center gap-2 text-[13px]">
+      <div className="flex min-w-0 items-center gap-2 text-sm">
         {/* Hamburger — mobile only (below md:). Opens the MobileNavDrawer. */}
         <button
           onClick={() => setMobileDrawerOpen(true)}
@@ -106,7 +105,7 @@ export function Header({ title, children }: HeaderProps) {
         >
           <Menu className="h-5 w-5" aria-hidden="true" />
         </button>
-        {contextServer && (
+        {contextServer && !allServers && (
           <>
             <span className="hidden truncate text-muted-foreground sm:inline">{contextServer.name}</span>
             <span className="hidden text-muted-foreground sm:inline">/</span>
@@ -114,6 +113,7 @@ export function Header({ title, children }: HeaderProps) {
         )}
         <span className="truncate font-medium">{title}</span>
         <ConnectionBadge status={status} />
+        {readout}
       </div>
 
       {/* Mobile drawer mount (rendered once; portal lives outside the header flow). */}
@@ -125,8 +125,9 @@ export function Header({ title, children }: HeaderProps) {
 
         {/* Kebab overflow — below sm: only, when there are page actions to show. */}
         {children && (
-          <div className="relative sm:hidden" ref={kebabRef}>
+          <div className="sm:hidden">
             <button
+              ref={kebabRef}
               onClick={() => setKebabOpen((v) => !v)}
               aria-label={t("nav.moreActions")}
               aria-expanded={kebabOpen}
@@ -135,15 +136,33 @@ export function Header({ title, children }: HeaderProps) {
               <MoreVertical className="h-5 w-5" aria-hidden="true" />
             </button>
             {kebabOpen && (
-              <div
-                onClick={() => setKebabOpen(false)}
-                className="absolute right-0 z-50 mt-1 flex w-56 flex-col gap-2 rounded-md border border-border bg-popover p-3 text-popover-foreground shadow-lg"
+              <AnchoredMenu
+                anchorRef={kebabRef}
+                onClose={closeKebab}
+                minWidth={224}
+                className="gap-2 p-3 sm:hidden"
+                // Done once an action is picked; a filter list has to stay open to be used.
+                onClick={(e) => {
+                  if ((e.target as Element).closest("button, a")) closeKebab();
+                }}
               >
                 {children}
-              </div>
+              </AnchoredMenu>
             )}
           </div>
         )}
+
+        <button
+          type="button"
+          onClick={toggleLog}
+          aria-expanded={logOpen}
+          aria-controls="command-log"
+          aria-label={t("command.logTitle")}
+          title={t("command.logTitle")}
+          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-muted hover:text-foreground sm:min-h-9 sm:min-w-9"
+        >
+          <Terminal className="h-4 w-4" aria-hidden="true" />
+        </button>
 
         {authEnabled && authenticated && (
           <button
@@ -151,7 +170,7 @@ export function Header({ title, children }: HeaderProps) {
             aria-label={t("header.logoutAria")}
             className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-md border border-border px-2.5 text-xs font-medium hover:bg-muted sm:min-h-9 sm:min-w-0 sm:py-1"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <LogOut className="h-4 w-4" />
             {/* Label drops below sm: — icon-only logout stays one tap away (CONTEXT priority). */}
             <span className="hidden sm:inline">{t("header.logout")}</span>
           </button>

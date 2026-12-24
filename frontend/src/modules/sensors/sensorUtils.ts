@@ -43,6 +43,18 @@ export function sensorNamesForType(
     .sort(naturalCompare);
 }
 
+/** The unit as people write it: the backend stores degrees as a bare "C". */
+export function unitLabel(unit: string | undefined): string {
+  return unit === "C" ? "°C" : (unit ?? "");
+}
+
+/** i18n key naming what a chart shows. */
+export const CHART_TYPE_LABEL: Record<ChartType, string> = {
+  temperature: "widget.viewTemperature",
+  fan: "widget.titleFans",
+  power: "power.powerDraw",
+};
+
 /** Natural sort so "Fan2" < "Fan10" and "Temp" < "Temp (2)". */
 export function naturalCompare(a: string, b: string): number {
   // Singleton import (not a locale parameter) is intentional: naturalCompare is used as a

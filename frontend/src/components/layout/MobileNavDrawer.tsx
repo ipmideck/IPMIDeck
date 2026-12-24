@@ -1,7 +1,10 @@
 import { Drawer } from "vaul";
+import { UpgradeButton } from "./UpgradeButton";
+import { VersionButton } from "./VersionButton";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 import { useServerStore } from "@/stores/server-store";
+import { ServerDot } from "@/components/common/ServerDot";
 import { put } from "@/api/client";
 import {
   LayoutDashboard,
@@ -9,6 +12,7 @@ import {
   List,
   Cpu,
   Package,
+  Server,
   Settings,
 } from "lucide-react";
 import { NavLink, useNavigate } from "react-router-dom";
@@ -17,6 +21,7 @@ import { NavLink, useNavigate } from "react-router-dom";
 // drawer re-translates on language change.
 const navItems = [
   { labelKey: "nav.dashboard", path: "/", icon: LayoutDashboard },
+  { labelKey: "nav.servers", path: "/servers", icon: Server },
   { labelKey: "nav.fanpilot", path: "/fanpilot", icon: Fan },
   { labelKey: "nav.sel", path: "/sel", icon: List },
   { labelKey: "nav.fru", path: "/fru", icon: Cpu },
@@ -63,27 +68,30 @@ export function MobileNavDrawer({ open, onClose }: Props) {
         >
           <Drawer.Title className="sr-only">{t("nav.openMenu")}</Drawer.Title>
 
-          {/* Logo */}
+          {/* Logo + version. Same control as the desktop sidebar — the mobile surface must not
+              be the one where the version and the history are unreachable. Opening it closes the
+              drawer, so the dialog is not stacked on top of a drawer the operator cannot see. */}
           <div className="border-b border-border px-4 py-3">
             <div className="flex items-center gap-2.5">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-foreground text-sm font-bold text-background">
                 ID
               </div>
-              <div>
+              <div className="flex min-w-0 items-center whitespace-nowrap">
                 <span className="text-sm font-semibold">IPMIDeck</span>
-                <span className="ml-1 text-xs text-muted-foreground">v2</span>
+                <VersionButton onOpen={onClose} />
               </div>
+              <UpgradeButton className="ml-auto" onOpen={onClose} />
             </div>
           </div>
 
           {/* Server context selector — at the TOP of the drawer (CONTEXT 04-W7-01). */}
           <div className="border-b border-border p-3">
-            <p className="px-1 pb-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            <p className="px-1 pb-2 text-xs font-medium text-muted-foreground">
               {t("nav.selectServer")}
             </p>
             <div className="space-y-1">
               {servers.length === 0 && (
-                <p className="px-1 py-1 text-xs text-muted-foreground">
+                <p className="px-1 py-1 text-sm text-muted-foreground">
                   {t("sidebar.noServersConfigured")}
                 </p>
               )}
@@ -96,17 +104,10 @@ export function MobileNavDrawer({ open, onClose }: Props) {
                     server.id === contextServerId && "bg-muted",
                   )}
                 >
-                  <div
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{
-                      backgroundColor: server.is_online
-                        ? "var(--color-success)"
-                        : "var(--color-danger)",
-                    }}
-                  />
+                  <ServerDot online={!!server.is_online} />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium">{server.name}</p>
-                    <p className="font-mono text-[11px] text-muted-foreground">{server.host}</p>
+                    <p className="truncate text-sm font-medium">{server.name}</p>
+                    <p className="font-mono text-2xs text-muted-foreground">{server.host}</p>
                   </div>
                 </button>
               ))}
@@ -115,7 +116,7 @@ export function MobileNavDrawer({ open, onClose }: Props) {
 
           {/* Platform nav */}
           <nav className="flex-1 overflow-y-auto p-2">
-            <p className="px-2 pb-2 pt-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            <p className="px-2 pb-2 pt-1 text-xs font-medium text-muted-foreground">
               {t("sidebar.platform")}
             </p>
             <div className="flex flex-col gap-0.5">
@@ -127,7 +128,7 @@ export function MobileNavDrawer({ open, onClose }: Props) {
                   onClick={onClose}
                   className={({ isActive }) =>
                     cn(
-                      "flex min-h-11 items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium text-muted-foreground transition-colors",
+                      "flex min-h-11 items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors",
                       isActive ? "bg-muted text-foreground" : "hover:bg-muted hover:text-foreground",
                     )
                   }
@@ -138,7 +139,7 @@ export function MobileNavDrawer({ open, onClose }: Props) {
               ))}
             </div>
 
-            <p className="px-2 pb-2 pt-4 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            <p className="px-2 pb-2 pt-4 text-xs font-medium text-muted-foreground">
               {t("sidebar.system")}
             </p>
             <div className="flex flex-col gap-0.5">
@@ -149,7 +150,7 @@ export function MobileNavDrawer({ open, onClose }: Props) {
                   onClick={onClose}
                   className={({ isActive }) =>
                     cn(
-                      "flex min-h-11 items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium text-muted-foreground transition-colors",
+                      "flex min-h-11 items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors",
                       isActive ? "bg-muted text-foreground" : "hover:bg-muted hover:text-foreground",
                     )
                   }
@@ -168,7 +169,7 @@ export function MobileNavDrawer({ open, onClose }: Props) {
                 onClose();
                 navigate("/settings");
               }}
-              className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <Settings className="h-3.5 w-3.5" />
               {t("sidebar.manageServers")}

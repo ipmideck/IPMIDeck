@@ -1,10 +1,12 @@
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import i18n from "@/i18n";
+import { notifyUnauthorized } from "@/api/client";
 import { useSensorStore } from "@/stores/sensor-store";
 import { useAlertingStore } from "@/stores/alerting-store";
 import { usePowerStore } from "@/stores/power-store";
 import { useFanpilotStore } from "@/stores/fanpilot-store";
+import { useServerStore } from "@/stores/server-store";
 import { useConnectionStore, type WSStatus } from "@/stores/connection-store";
 
 // Re-export so existing call sites that import WSStatus from this module keep working.
@@ -76,18 +78,20 @@ export function useWebSocket(): void {
             // 04-W4-01: consume the backend broadcast (+ snapshot replay) instead of
             // per-widget REST polling. Wire shape: { type, server_id, status }.
             usePowerStore.getState().setStatus(msg.server_id, { status: msg.status });
+          } else if (msg.type === "server_status") {
+            useServerStore.getState().updateServerStatus(msg.server_id, msg.is_online);
           } else if (msg.type === "fanpilot_status") {
             // 04-W4-01: consume the backend broadcast (+ snapshot replay) instead of
             // per-widget REST polling. The broadcast wire shape is
-            // { type, server_id, mode, active_profile, current_speed_pct, source_temp };
-            // normalize it into the widget-facing store shape here (Decision Q — the
-            // store mirrors the REST status contract the widget already read). A
-            // broadcast is only emitted while FanPilot drives the fans, so enabled=true.
+            // { type, server_id, mode, active_profile, current_speed_pct, source_temp, groups };
+            // normalize it into the widget-facing store shape here (the store mirrors the
+            // REST status contract the widget already read).
             useFanpilotStore.getState().setStatus(msg.server_id, {
-              enabled: msg.mode === "fanpilot",
+              enabled: msg.mode === "fanpilot" || msg.mode === "groups",
               profile: msg.active_profile ? { name: msg.active_profile } : null,
               mode: msg.mode ?? "auto",
-              speedPct: msg.current_speed_pct ?? null,
+              speedPct: msg.mode === "groups" ? null : (msg.current_speed_pct ?? null),
+              groups: msg.groups ?? [],
             });
           } else if (
             msg.type === "alert" &&
@@ -96,7 +100,11 @@ export function useWebSocket(): void {
             // 04-W3-01: SEL critical/warning alerts. Severity filter — `info` is silently
             // dropped (it stays in the Event Log only). The broadcast wire shape is
             // { type, server_id, severity, sensor, message, value } (broadcast_alert).
-            const text = `${msg.sensor || ""}${msg.sensor ? ": " : ""}${msg.message || ""}`.trim();
+            const message: string = msg.message || "";
+            const sensor: string = msg.sensor || "";
+            const text = sensor && !message.startsWith(sensor) ? `${sensor}: ${message}` : message;
+            // The alert is often about a server other than the one on screen: say which.
+            const server = useServerStore.getState().servers.find((s) => s.id === msg.server_id);
             const notifEnabled = useAlertingStore.getState().notificationsEnabled;
 
             // Pitfall 3: gate the system Notification on document.hidden read AT message
@@ -112,7 +120,7 @@ export function useWebSocket(): void {
                 msg.severity === "critical"
                   ? i18n.t("alert.criticalTitle")
                   : i18n.t("alert.warningTitle"),
-                { body: text, tag: `sel-${msg.server_id}-${Date.now()}` }
+                { body: server ? `${server.name}: ${text}` : text, tag: `sel-${msg.server_id}-${Date.now()}` }
               );
               // Auto-close the notification once the user returns to the tab.
               const onVis = () => {
@@ -123,8 +131,14 @@ export function useWebSocket(): void {
               };
               document.addEventListener("visibilitychange", onVis);
             } else {
-              if (msg.severity === "critical") toast.error(text);
-              else toast.warning(text);
+              // News about the same reading updates its toast, instead of adding one to the
+              // pile. Log events each keep their own.
+              const options = {
+                description: server ? text : undefined,
+                id: msg.value ? `${msg.server_id}:${sensor}:${msg.severity}` : undefined,
+              };
+              if (msg.severity === "critical") toast.error(server?.name ?? text, options);
+              else toast.warning(server?.name ?? text, options);
             }
           }
         } catch {
@@ -132,10 +146,17 @@ export function useWebSocket(): void {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (cancelled) return;
         setStatus("disconnected");
         wsRef.current = null;
+        // 1008 is the server refusing the session, not a network blip. Retrying would
+        // loop forever behind a "disconnected" badge with no explanation, so send the
+        // user to the login page the same way a 401 on any REST call does.
+        if (event.code === 1008) {
+          notifyUnauthorized();
+          return;
+        }
         scheduleRetry();
       };
 

@@ -4,19 +4,24 @@ import { useCommandStore, type CommandEntry } from "@/stores/command-store";
 import { useServerStore } from "@/stores/server-store";
 import { get } from "@/api/client";
 import { cn } from "@/lib/utils";
-import i18n from "@/i18n";
-import { intlLocale } from "@/i18n/languages";
+import { useDateTimeFormat } from "@/stores/display-prefs-store";
+import { POWER_LABEL } from "@/modules/power/powerCommand";
 import { Terminal, X } from "lucide-react";
 
-function formatTime(ts: string) {
-  try {
-    const d = new Date(ts);
-    // Module-level helper: read the active language from the i18n singleton so log
-    // timestamps format in the user's locale (D-16) without threading a prop through EntryRow.
-    return d.toLocaleTimeString(intlLocale(i18n.resolvedLanguage), { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  } catch {
-    return ts;
-  }
+// The log stores fixed words. The known ones are shown in the user's language, the rest as stored.
+const DETAIL_LABEL: Record<string, Record<string, string>> = {
+  power: POWER_LABEL,
+  fan_mode: {
+    auto: "fanpilot.modeAuto",
+    manual: "fanpilot.modeManual",
+    fanpilot: "fanpilot.modeFanpilot",
+  },
+};
+
+function resultTone(result: string): string {
+  if (result === "success" || result === "confirmed") return "text-success";
+  if (result.endsWith("rejected") || result === "error") return "text-danger";
+  return result.startsWith("failsafe") ? "text-warning" : "text-muted-foreground";
 }
 
 function CommandIcon({ type }: { type: string }) {
@@ -37,33 +42,39 @@ function CommandIcon({ type }: { type: string }) {
   // raw code with underscores replaced (defaultValue keeps i18next from echoing the key).
   const label = t(`command.type.${type}`, { defaultValue: type.replace("_", " ") });
   return (
-    <div className={cn("font-mono text-[10px] font-bold uppercase", colors[type] || "text-muted-foreground")}>
+    <div className={cn("text-xs font-semibold", colors[type] || "text-muted-foreground")}>
       {label}
     </div>
   );
 }
 
 function EntryRow({ entry }: { entry: CommandEntry }) {
+  const { t } = useTranslation();
+  const { formatTime } = useDateTimeFormat();
   const isError = !!entry.error_message;
+  // "manual | raw ..." in demo mode: only the first part is a known word.
+  const [action, ...rest] = (entry.command_detail ?? "").split(" | ");
+  const actionKey = DETAIL_LABEL[entry.command_type]?.[action];
+  const detail = [actionKey ? t(actionKey) : action, ...rest].join(" | ");
+  const [, failsafe, speed] = /^(failsafe_fixed)_(\d+)$/.exec(entry.result ?? "") ?? [];
+  const result =
+    entry.result &&
+    t(`command.result.${failsafe ?? entry.result}`, { speed, defaultValue: entry.result });
   return (
     <div className={cn(
-      "border-b border-border/30 px-3 py-2 text-[11px] hover:bg-muted/50 transition-colors",
+      "border-b border-border/60 px-3 py-2.5 text-xs hover:bg-muted/50 transition-colors",
       isError && "bg-danger/5"
     )}>
       <div className="flex items-center justify-between gap-2">
         <CommandIcon type={entry.command_type} />
-        <span className="text-[10px] text-muted-foreground tabular-nums">{formatTime(entry.timestamp)}</span>
+        <span className="text-2xs text-muted-foreground tabular-nums">{formatTime(entry.timestamp, { seconds: true, clock24: true })}</span>
       </div>
-      <div className="mt-0.5 font-mono text-muted-foreground truncate">
-        {entry.command_detail}
+      <div className={cn("mt-1 truncate", !actionKey && "font-mono text-muted-foreground")} title={detail}>
+        {detail}
       </div>
-      {entry.result && !isError && (
-        <div className="mt-0.5 font-mono text-success/80 truncate">
-          {entry.result}
-        </div>
-      )}
+      {result && !isError && <div className={cn("mt-0.5", resultTone(entry.result))}>{result}</div>}
       {isError && (
-        <div className="mt-0.5 font-mono text-danger truncate">
+        <div className="mt-1 break-words font-mono text-danger">
           {entry.error_message}
         </div>
       )}
@@ -101,36 +112,32 @@ export function CommandPanel() {
 
   return (
     <>
-      {/* Toggle button — always visible on the right edge */}
-      <button
-        onClick={toggle}
-        className={cn(
-          "fixed right-0 top-1/2 -translate-y-1/2 z-40 flex items-center gap-1 rounded-l-md border border-r-0 border-border bg-card px-1.5 py-3 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors",
-          isOpen && "right-[320px]"
-        )}
-        title={t("command.logTitle")}
-      >
-        <Terminal className="h-3.5 w-3.5" />
-      </button>
-
-      {/* Panel */}
       <div
+        id="command-log"
+        role="complementary"
+        aria-label={t("command.logTitle")}
         className={cn(
-          "fixed right-0 top-0 h-screen w-[320px] bg-card border-l border-border z-30 flex flex-col transition-transform duration-200",
-          isOpen ? "translate-x-0" : "translate-x-full"
+          "fixed right-0 top-0 z-30 flex h-screen w-[380px] max-w-full flex-col border-l border-border bg-card transition-[transform,visibility] duration-200",
+          // Hidden, not only moved away: off screen its buttons would still take keyboard focus.
+          isOpen ? "translate-x-0 shadow-xl" : "invisible translate-x-full"
         )}
       >
         {/* Header */}
         <div className="flex h-[52px] items-center justify-between border-b border-border px-3 shrink-0">
           <div className="flex items-center gap-2">
             <Terminal className="h-4 w-4 text-muted-foreground" />
-            <span className="text-[13px] font-medium">{t("command.logTitle")}</span>
-            <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground tabular-nums">
+            <span className="text-sm font-medium">{t("command.logTitle")}</span>
+            <span className="rounded-full bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground tabular-nums">
               {entries.length}
             </span>
           </div>
-          <button onClick={toggle} className="rounded p-1 hover:bg-muted">
-            <X className="h-3.5 w-3.5 text-muted-foreground" />
+          <button
+            type="button"
+            onClick={toggle}
+            aria-label={t("common.close")}
+            className="inline-flex min-h-(--control-min) min-w-(--control-min) items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground md:min-h-8 md:min-w-8"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
@@ -138,9 +145,9 @@ export function CommandPanel() {
         <div ref={scrollRef} className="flex-1 overflow-y-auto">
           {entries.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-center">
-              <Terminal className="h-8 w-8 text-muted-foreground/30 mb-2" />
-              <p className="text-xs text-muted-foreground">{t("command.empty")}</p>
-              <p className="text-[10px] text-muted-foreground/60 mt-1">
+              <Terminal className="mb-2 h-8 w-8 text-muted-foreground/50" aria-hidden="true" />
+              <p className="text-sm font-medium">{t("command.empty")}</p>
+              <p className="mt-1 max-w-64 text-sm text-muted-foreground">
                 {t("command.emptyHint")}
               </p>
             </div>
