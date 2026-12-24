@@ -8,18 +8,24 @@ import logging
 from backend.core.crypto import decrypt
 from backend.core.ipmitool import IpmitoolMissingError
 from backend.modules import get_ctx
+from backend.modules.sel import cache
 
 logger = logging.getLogger("ipmideck.modules.sel")
 
-# Per-server cursor (str keys — Decision C). Initialized from app_config OR sel_cache
-# MAX(event_id) on first poll for that server (Decision K — Codex MEDIUM fix: avoid
-# replay of old criticals on every restart).
+# Number of the newest event already looked at, by server id.
 _last_seen_sel_id: dict[str, int] = {}
+
+
+def bookmark_key(server_id: str) -> str:
+    # Not the "sel:last_seen_id:" of earlier versions: that one read the hexadecimal numbers as
+    # decimal, so it can sit far behind the log and would replay months of old events.
+    return f"sel:last_event:{server_id}"
 
 
 def forget_server(server_id: str) -> None:
     """Drop a deleted server's event-log bookmark."""
     _last_seen_sel_id.pop(server_id, None)
+    cache.forget_server(server_id)
 
 
 # Severity classification — map raw SEL severity text to a broadcast severity.
@@ -37,40 +43,56 @@ def _classify(sev_text: str) -> str:
     return "info"
 
 
-async def _init_cursor(server_id: str) -> int:
-    """Initialize the per-server cursor from app_config (preferred) or sel_cache MAX(event_id).
-
-    Decision K: persisting the last-seen event id means old critical/warning events are NOT
-    re-broadcast on every backend restart. On a cold start with no persisted cursor we seed
-    from the highest event_id already cached for the server, so only genuinely new events fire.
-    """
-    if server_id in _last_seen_sel_id:
-        return _last_seen_sel_id[server_id]
-    ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
-    # 1. Try app_config persisted value (Decision K)
-    raw = await ctx.db.get_config(f"sel:last_seen_id:{server_id}", default=None)
-    if raw is not None:
-        try:
-            val = int(raw)
-            _last_seen_sel_id[server_id] = val
-            return val
-        except (ValueError, TypeError):
-            pass
-    # 2. Fallback: MAX(event_id) from sel_cache for this server
-    row = await ctx.db.fetchone(
-        "SELECT MAX(event_id) AS max_id FROM sel_cache WHERE server_id = ?",
-        (server_id,),
-    )
-    max_id = int(row["max_id"]) if row and row["max_id"] is not None else 0
-    _last_seen_sel_id[server_id] = max_id
-    return max_id
+def _event_number(event: dict) -> int | None:
+    """ipmitool prints the number of an event in hexadecimal."""
+    try:
+        return int(event.get("event_id") or "", 16)
+    except ValueError:
+        return None
 
 
-async def _persist_cursor(server_id: str, last_id: int) -> None:
-    """Persist the per-server cursor so restarts don't replay old criticals (Decision K)."""
-    _last_seen_sel_id[server_id] = last_id
-    ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
-    await ctx.db.set_config(f"sel:last_seen_id:{server_id}", str(last_id))
+async def _load_bookmark(server_id: str) -> int | None:
+    """The newest event already looked at, or None for a server whose log was never read."""
+    if server_id not in _last_seen_sel_id:
+        stored = await get_ctx().db.get_config(bookmark_key(server_id), default=None)
+        if stored is None or not stored.isdigit():
+            return None
+        _last_seen_sel_id[server_id] = int(stored)
+    return _last_seen_sel_id[server_id]
+
+
+async def set_bookmark(server_id: str, number: int) -> None:
+    """Kept in the database, so a restart does not announce old events again."""
+    _last_seen_sel_id[server_id] = number
+    await get_ctx().db.set_config(bookmark_key(server_id), str(number))
+
+
+async def _announce_new_events(ctx, server_id: str, entries: list[dict]) -> None:
+    """Send the critical and warning events added since the last read to the open browsers."""
+    numbered = [(n, ev) for ev in entries if (n := _event_number(ev)) is not None]
+    newest = max((n for n, _ in numbered), default=0)
+    last = await _load_bookmark(server_id)
+    if last is None:
+        # First read of this server: what is in its log already happened, and may be years old.
+        await set_bookmark(server_id, newest)
+        return
+    if not numbered:
+        return
+    if newest < last:
+        last = 0  # The log was cleared and its numbers started again.
+    for number, ev in numbered:
+        severity = _classify(ev.get("severity", ""))
+        if number <= last or severity == "info":
+            continue
+        await ctx.ws.broadcast_alert(
+            server_id=server_id,
+            severity=severity,
+            sensor=ev.get("sensor_name") or "",
+            message=" · ".join(p for p in (ev.get("event_type"), ev.get("description")) if p),
+            value=0,
+        )
+    if newest != _last_seen_sel_id[server_id]:
+        await set_bookmark(server_id, newest)
 
 
 async def _load_online_servers() -> list[dict]:
@@ -102,44 +124,21 @@ async def _poll_one_server(server: dict) -> None:
     sid: str = server["id"]
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
     try:
-        # Decision K — the verified service method is get_sel (the only SEL fetch on the ABC).
-        entries = await asyncio.wait_for(
-            ctx.ipmi.get_sel(server["host"], server["username"], server["password"]),
-            timeout=15.0,
-        )
+        # No limit of its own: the wait for the server's other commands would count against it,
+        # and the command itself already has one.
+        entries = await ctx.ipmi.get_sel(server["host"], server["username"], server["password"])
     except Exception as e:
-        # D-18: name the exception type/repr so the warning is never a blank reason. A missing
-        # ipmitool was already reported once by the service.
+        # The type is named because some of these carry no text. A missing ipmitool was already
+        # reported once by the service.
         if not isinstance(e, IpmitoolMissingError):
             logger.warning("sel poll failed server_id=%s: %s", sid, repr(e))
         return
 
-    last_id = await _init_cursor(sid)
-    max_id = last_id
-    for ev in entries:
-        # Decision K — REAL field names from backend/modules/sel/routes.py:
-        # event_id, sensor_name, event_type, description, severity (NOT id/sensor/message).
-        eid_raw = ev.get("event_id")
-        try:
-            eid = int(eid_raw) if eid_raw is not None else 0
-        except (ValueError, TypeError):
-            continue
-        if eid <= last_id:
-            continue
-        max_id = max(max_id, eid)
-        sev = _classify(ev.get("severity", ""))
-        if sev in ("critical", "warning"):
-            # WebSocketManager.broadcast_alert(server_id, severity, sensor, message, value).
-            # SEL field sensor_name -> wire key `sensor`; description -> wire key `message`.
-            await ctx.ws.broadcast_alert(
-                server_id=sid,
-                severity=sev,
-                sensor=ev.get("sensor_name", "") or "",
-                message=ev.get("description", "") or ev.get("event_type", "") or "",
-                value=0,
-            )
-    if max_id > last_id:
-        await _persist_cursor(sid, max_id)
+    await _announce_new_events(ctx, sid, entries)
+    try:
+        await cache.store_events(ctx.db, sid, entries)
+    except Exception:
+        logger.exception("could not store the event log server_id=%s", sid)
 
 
 async def sel_polling_loop():

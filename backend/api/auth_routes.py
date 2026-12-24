@@ -237,7 +237,7 @@ async def configure_auth(
 
     if await auth.has_user():
         if not body.current_password:
-            return {"success": False, "error": "Current password is required"}
+            return {"success": False, "error": t("current_password_required", lang)}
         # Same unlimited-oracle shape as the disable path: this verifies a password with
         # no per-account counter behind it, so the source rate is what bounds it.
         if not await _within_attempt_rate(request, auth):
@@ -252,7 +252,7 @@ async def configure_auth(
         if not current_username or not await auth.verify_password(
             current_username, body.current_password
         ):
-            return {"success": False, "error": "Incorrect password"}
+            return {"success": False, "error": t("incorrect_password", lang)}
 
     try:
         await auth.replace_user(body.username, body.password)
@@ -299,10 +299,7 @@ async def toggle_auth(body: ToggleRequest, request: Request, lang: str = Depends
 
     if await auth.has_user():
         if not body.current_password:
-            return {
-                "success": False,
-                "error": "Current password is required to disable authentication",
-            }
+            return {"success": False, "error": t("current_password_required", lang)}
         # This path verifies a password, and until now did so with no rate limit and no
         # per-account counter — an unlimited oracle for anyone holding a session.
         if not await _within_attempt_rate(request, auth):
@@ -310,7 +307,7 @@ async def toggle_auth(body: ToggleRequest, request: Request, lang: str = Depends
         token = request.cookies.get("session")
         username = await auth.verify_session_token_async(token) if token else None
         if not username or not await auth.verify_password(username, body.current_password):
-            return {"success": False, "error": "Incorrect password"}
+            return {"success": False, "error": t("incorrect_password", lang)}
 
     await auth.set_auth_enabled(False)
     return {"success": True, "auth_enabled": False}

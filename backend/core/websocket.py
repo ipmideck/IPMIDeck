@@ -25,6 +25,7 @@ class WebSocketManager:
         self._last_sensor: dict[str, dict[str, Any]] = {}
         self._last_power: dict[str, dict[str, Any]] = {}
         self._last_fanpilot: dict[str, dict[str, Any]] = {}
+        self._last_reachable: dict[str, dict[str, Any]] = {}
         # Per-connection metadata (D-19): remote IP + connect timestamp (+ handshake
         # User-Agent) keyed by the ws object. Feeds the console pinned-header client
         # count and the connected-sessions sub-view. Console-only — no web route.
@@ -56,6 +57,7 @@ class WebSocketManager:
             *self._last_sensor.values(),
             *self._last_power.values(),
             *self._last_fanpilot.values(),
+            *self._last_reachable.values(),
         ]
         if not cached:
             return
@@ -125,8 +127,21 @@ class WebSocketManager:
         self._last_power[server_id] = msg
         await self.broadcast(msg)
 
+    async def broadcast_server_status(self, server_id: str, online: bool) -> None:
+        """Tell the browsers whether a server's BMC answers, so its marker is never stale."""
+        msg = {"type": "server_status", "server_id": server_id, "is_online": online}
+        self._last_reachable[server_id] = msg
+        await self.broadcast(msg)
+
     async def broadcast_fanpilot_status(
-        self, server_id: str, mode: str, profile: str, speed_pct: int, source_temp: float
+        self,
+        server_id: str,
+        mode: str,
+        profile: str | None,
+        speed_pct: int | None,
+        source_temp: float | None,
+        groups: list[dict] | None = None,
+        hot: bool = False,
     ) -> None:
         msg = {
             "type": "fanpilot_status",
@@ -135,6 +150,8 @@ class WebSocketManager:
             "active_profile": profile,
             "current_speed_pct": speed_pct,
             "source_temp": source_temp,
+            "groups": groups or [],
+            "hot": hot,
         }
         self._last_fanpilot[server_id] = msg
         await self.broadcast(msg)
@@ -144,6 +161,7 @@ class WebSocketManager:
         self._last_sensor.pop(server_id, None)
         self._last_power.pop(server_id, None)
         self._last_fanpilot.pop(server_id, None)
+        self._last_reachable.pop(server_id, None)
 
     async def broadcast_alert(
         self, server_id: str, severity: str, sensor: str, message: str, value: float

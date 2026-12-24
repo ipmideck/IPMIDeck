@@ -178,7 +178,9 @@ async def test_migration_on_a_fresh_database(tmp_path):
         applied = await db.fetchall(
             "SELECT version FROM applied_migrations WHERE module = 'fanpilot'"
         )
-        assert {r["version"] for r in applied} == {"001_initial", "002_multi_sensor"}
+        assert {r["version"] for r in applied} == {
+            "001_initial", "002_multi_sensor", "003_fan_groups",
+        }
     finally:
         await db.close()
 
@@ -208,7 +210,9 @@ async def test_migration_on_a_database_at_the_first_version(tmp_path):
         applied = await db.fetchall(
             "SELECT version FROM applied_migrations WHERE module = 'fanpilot'"
         )
-        assert sorted(r["version"] for r in applied) == ["001_initial", "002_multi_sensor"]
+        assert sorted(r["version"] for r in applied) == [
+            "001_initial", "002_multi_sensor", "003_fan_groups",
+        ]
     finally:
         await db.close()
 
@@ -388,7 +392,7 @@ async def test_loop_fails_safe_when_one_sensor_is_missing(monkeypatch, missing):
         monkeypatch, [_multi_row()], 2, on_tick=_age_the_gap, readings=readings
     )
     assert after_first_tick["tripped"] is False
-    assert ws.status == []
+    assert not any(s["mode"] == "fanpilot" for s in ws.status)
     # The only fan writes are the fail-safe's own, never a curve speed.
     assert all(c["speed"] == 100 for c in ipmi.speed_calls)
     assert _tripped(db)
@@ -401,13 +405,13 @@ async def test_loop_fails_safe_when_one_sensor_is_stale(monkeypatch):
     readings = {"CPU 1": _fresh(40.0), "CPU 2": _fresh(45.0, minutes_old=10)}
     db, ipmi, ws = await _drive_loop(monkeypatch, [_multi_row()], 1, readings=readings)
     assert _tripped(db)
-    assert ws.status == []
+    assert not any(s["mode"] == "fanpilot" for s in ws.status)
 
 
 async def test_loop_fails_safe_when_one_sensor_reads_an_implausible_value(monkeypatch):
     readings = {"CPU 1": _fresh(40.0), "CPU 2": _fresh(0.0)}
     db, ipmi, ws = await _drive_loop(monkeypatch, [_multi_row()], 3, readings=readings)
-    assert ws.status == []
+    assert not any(s["mode"] == "fanpilot" for s in ws.status)
     assert _tripped(db)
     critical = [a for a in ws.alerts if a["severity"] == "critical"]
     assert len(critical) == 1

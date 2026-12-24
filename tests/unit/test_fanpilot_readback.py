@@ -182,7 +182,9 @@ async def test_transient_exhausted_falls_back_and_alerts(monkeypatch):
     # initial + 3 retries = 4 speed calls max for the curve write (recovery adds its own).
     # The recovery primitive also writes a fixed-speed; assert at least the bounded retry happened.
     assert any(a["severity"] == "critical" for a in ws.alerts)
-    assert ws.status == [], "no fanpilot active status on a failed write"
+    assert not any(s["mode"] == "fanpilot" for s in ws.status), (
+        "no fanpilot active status on a failed write"
+    )
 
 
 async def test_hard_reject_skips_retries(monkeypatch):
@@ -274,7 +276,9 @@ async def test_transient_mode_never_recovers_fails_safe(monkeypatch):
             set_ctx(prev)
     assert active is False, "a never-recovering mode write must NOT broadcast active"
     assert any(a["severity"] == "critical" for a in ws.alerts)
-    assert ws.status == [], "no false 'fanpilot active' on a failed write"
+    assert not any(s["mode"] == "fanpilot" for s in ws.status), (
+        "no false 'fanpilot active' on a failed write"
+    )
 
 
 async def test_accepted_write_unverified_readback_no_recovery(monkeypatch):
@@ -389,10 +393,10 @@ async def test_source_missing_recovery_fires_alert(monkeypatch):
 
 def test_source_last_seen_cleared_in_recovery():
     """_recover_to_bmc_auto must clear the per-server _source_last_seen so a re-engaged
-    server starts fresh (assert via source inspection — the clear is a single pop)."""
+    server starts fresh (assert via source inspection — the clear is a single call)."""
     import inspect
     src = inspect.getsource(fp_tasks._recover_to_bmc_auto)
-    assert "_source_last_seen.pop(server_id, None)" in src, (
+    assert "_drop_server(_source_last_seen, server_id)" in src, (
         "_recover_to_bmc_auto must clear the per-server _source_last_seen entry"
     )
 

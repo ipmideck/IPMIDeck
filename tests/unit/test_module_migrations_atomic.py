@@ -93,7 +93,7 @@ async def test_an_interrupted_multi_sensor_migration_is_redone_cleanly(tmp_path)
 
         await db.run_module_migrations("fanpilot", FANPILOT_MIGRATIONS)
         assert {"source_sensors", "sensor_mode"} <= await _columns(db, "fan_profiles")
-        assert await _applied(db, "fanpilot") == ["001_initial", "002_multi_sensor"]
+        assert (await _applied(db, "fanpilot"))[:2] == ["001_initial", "002_multi_sensor"]
     finally:
         await db.close()
 

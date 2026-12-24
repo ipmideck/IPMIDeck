@@ -20,17 +20,9 @@ module = ModuleManifest(
         {
             "id": "sel-recent",
             "name": "Recent Events",
-            "description": "Latest SEL entries with severity badges",
+            "description": "Latest event log entries, with a count of the problems",
             "sizes": ["2x2", "3x2", "4x2"],
             "default_size": "3x2",
-            "category": "diagnostics",
-        },
-        {
-            "id": "sel-count",
-            "name": "Event Count",
-            "description": "Total events by severity",
-            "sizes": ["1x1"],
-            "default_size": "1x1",
             "category": "diagnostics",
         },
     ],

@@ -62,13 +62,14 @@ def test_deleting_a_server_releases_its_command_lock(client):
 
 def test_deleting_a_server_removes_its_event_log_bookmark(client):
     server_id = _create_server(client)
-    key = f"sel:last_seen_id:{server_id}"
-    client.post("/api/system/config", json={"key": key, "value": "42"})
+    # The second one is where earlier versions kept it.
+    keys = (sel_tasks.bookmark_key(server_id), f"sel:last_seen_id:{server_id}")
+    for key in keys:
+        client.portal.call(bm.db.set_config, key, "42")
 
     client.delete(f"/api/servers/{server_id}")
 
-    row = client.get("/api/servers").json()
-    assert all(s["id"] != server_id for s in row.get("servers", []))
+    assert [client.portal.call(bm.db.get_config, key) for key in keys] == [None, None]
 
 
 def test_deleting_a_server_that_does_not_exist_is_harmless(client):

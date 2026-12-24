@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import contextlib
 import getpass
+import json
 import logging
 import os
 import signal
@@ -177,25 +178,35 @@ def print_banner_safe(text: str) -> None:
             print(APP_NAME)
 
 
-# 08-04 (D-16): one synthetic demo server per canonical vendor. RFC5737 documentation hosts
-# + synthetic throwaway creds ONLY (public repo — CLAUDE.md). Deterministic `demo-<vendor>`
+# One synthetic demo server per canonical vendor, and more of the ones that have a 3D drawing.
+# RFC5737 documentation hosts + synthetic throwaway creds ONLY. Deterministic `demo-<name>`
 # ids make the INSERT OR IGNORE seed idempotent (re-running every restart adds no duplicates).
 # fanpilot_enabled is left at its default 0 — demo E2E toggles it per-vendor to exercise the
 # routing / monitoring-only loop-skip journeys. (id, name, host, vendor)
 _DEMO_SERVERS: list[tuple[str, str, str, str]] = [
     ("demo-dell", "Demo Dell R720", "192.0.2.10", "dell"),
-    ("demo-supermicro", "Demo Supermicro X11", "192.0.2.11", "supermicro"),
+    ("demo-supermicro", "Demo Supermicro 846", "192.0.2.11", "supermicro"),
     ("demo-hpe", "Demo HPE ProLiant", "192.0.2.12", "hpe"),
     ("demo-lenovo", "Demo Lenovo SR650", "192.0.2.13", "lenovo"),
     ("demo-ibm", "Demo IBM x3650 M4", "192.0.2.14", "ibm"),
     ("demo-generic", "Demo Generic BMC", "192.0.2.15", "generic"),
+    ("demo-dell-sff", 'Demo Dell R720 2.5"', "192.0.2.16", "dell"),
+    ("demo-dell-xd", "Demo Dell R720xd", "192.0.2.17", "dell"),
+    ("demo-dell-xd-sff", 'Demo Dell R720xd 2.5"', "192.0.2.18", "dell"),
+    ("demo-dell-1u", "Demo Dell R630", "192.0.2.19", "dell"),
+    ("demo-dell-old", "Demo Dell R710", "192.0.2.20", "dell"),
+    ("demo-supermicro-1u", "Demo Supermicro 5018D", "192.0.2.21", "supermicro"),
+    ("demo-dell-new", "Demo Dell R770", "192.0.2.22", "dell"),
 ]
+
+# The 3D drawings of the demo servers whose product name does not tell the version.
+_DEMO_MODELS = {"demo-dell-sff": "poweredge-r720-sff", "demo-dell-xd-sff": "poweredge-r720xd-sff"}
 
 
 async def _seed_demo_servers(db: Database, auth: AuthManager) -> None:
-    """Seed one synthetic server per canonical vendor for demo mode (D-16, SC-6).
+    """Seed the synthetic servers of demo mode.
 
-    Idempotent: deterministic `demo-<vendor>` primary keys + `INSERT OR IGNORE` mean
+    Idempotent: deterministic `demo-<name>` primary keys + `INSERT OR IGNORE` mean
     re-seeding on every restart is a no-op (no duplicate rows, no sentinel needed). Creds
     ("demo"/"demo") are throwaway and encrypted exactly as create_server does, so the rows
     are usable by the (vendor-ignoring) DemoIPMIService without ever touching real hardware.
@@ -215,6 +226,8 @@ async def _seed_demo_servers(db: Database, auth: AuthManager) -> None:
             (sid, name, host, username_enc, password_enc, vendor, color),
         )
     await db.commit()
+    if await db.get_config("rack.models") is None:
+        await db.set_config("rack.models", json.dumps(_DEMO_MODELS))
 
 
 def _sync_update_network_routes(app: FastAPI, enabled: bool) -> None:

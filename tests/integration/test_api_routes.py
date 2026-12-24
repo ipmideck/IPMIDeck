@@ -776,6 +776,20 @@ def test_mode_manual_success_writes_success(client):
     assert _latest_log_result(client, server_id) == "success"
 
 
+def test_leaving_fanpilot_is_announced_to_open_pages(client):
+    """The dashboard shows the mode from these messages: manual and auto must send one too."""
+    server_id = _create_demo_server(client)
+    url = f"/api/modules/fanpilot/{server_id}/mode"
+
+    client.post(url, json={"mode": "manual", "manual_speed": 35})
+    sent = bm.ws_manager._last_fanpilot[server_id]
+    assert (sent["mode"], sent["current_speed_pct"]) == ("manual", 35)
+
+    client.post(url, json={"mode": "auto"})
+    sent = bm.ws_manager._last_fanpilot[server_id]
+    assert (sent["mode"], sent["current_speed_pct"]) == ("auto", None)
+
+
 def test_mode_manual_rejected_returns_false_and_logs_rejected(client, monkeypatch):
     """A manual /mode write the BMC REJECTS -> success:false + command_log 'rejected' (not 'success').
 
@@ -1030,3 +1044,41 @@ def test_status_fan_capable_vendor_still_reports_fanpilot(client):
     body = resp.json()
     assert body["enabled"] is True
     assert body["mode"] == "fanpilot", "fan-capable vendor keeps the cold-start 'fanpilot' fallback"
+
+
+# --- HTTPS setting: what the settings page reads back ---------------------------------------
+
+
+def test_https_setting_reads_back_what_was_saved(client):
+    """The settings page shows the stored switch and certificate paths, not a default "off"."""
+    before = client.get("/api/system/https").json()
+    assert before == {"success": True, "https": False, "cert_path": "", "key_path": ""}
+
+    cert = client.post("/api/system/gen-cert").json()
+    assert cert["success"] is True, cert
+    assert client.put("/api/system/https", json={"https": True}).json()["success"] is True
+
+    assert client.get("/api/system/https").json() == {
+        "success": True,
+        "https": True,
+        "cert_path": cert["cert_path"],
+        "key_path": cert["key_path"],
+    }
+
+
+def test_https_setting_needs_a_login(client_auth):
+    assert client_auth.get("/api/system/https").status_code == 401
+
+
+def test_the_latest_reading_wins_within_the_same_second(client):
+    """A fan command re-reads the sensors at once, so two readings can share their second."""
+    loop = asyncio.get_event_loop()
+    for value in (3500, 8000):
+        loop.run_until_complete(bm.db.execute(
+            "INSERT INTO sensor_readings (server_id, sensor_name, sensor_type, value, timestamp) "
+            "VALUES ('demo-dell', 'Fan test', 'fan', ?, '2026-01-01 00:00:00')",
+            (value,),
+        ))
+    loop.run_until_complete(bm.db.commit())
+    sensors = client.get("/api/modules/sensors/demo-dell/latest").json()["sensors"]
+    assert [s["value"] for s in sensors if s["sensor_name"] == "Fan test"] == [8000]

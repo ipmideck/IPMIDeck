@@ -20,10 +20,38 @@ _running = True
 _next_retry: dict[str, float] = {}
 _COOLDOWN_SECONDS = 60.0  # non-blocking cooldown for a failing server
 
+_ALERT_AT = 80.0
+_ALERT_OVER_BELOW = 77.0
+# The temperatures already announced as too high, as (server_id, sensor): one alert each time
+# a temperature gets there, not one at every poll while it stays.
+_announced: set[tuple[str, str]] = set()
+
 
 def forget_server(server_id: str) -> None:
     """Drop a deleted server's poll state."""
     _next_retry.pop(server_id, None)
+    for key in [k for k in _announced if k[0] == server_id]:
+        _announced.discard(key)
+
+
+async def _announce_heat(ctx, server_id: str, readings: list[dict]) -> None:
+    """Tell the open browsers about the temperatures that just got too high."""
+    for r in readings:
+        if r["type"] != "temperature" or r["value"] is None:
+            continue
+        key = (server_id, r["name"])
+        if r["value"] < _ALERT_OVER_BELOW:
+            _announced.discard(key)
+        # With no browser open nobody would hear it: it is said to the first one that opens.
+        elif r["value"] >= _ALERT_AT and key not in _announced and ctx.ws.connection_count:
+            _announced.add(key)
+            await ctx.ws.broadcast_alert(
+                server_id=server_id,
+                severity="critical",
+                sensor=r["name"],
+                message=f"{r['name']} at {r['value']}{r.get('unit') or ''} (>= {_ALERT_AT:.0f})",
+                value=float(r["value"]),
+            )
 
 
 # Wake signal — callers (e.g. fanpilot routes that just changed fan state) can call
@@ -36,6 +64,19 @@ def wake_loop() -> None:
     """Signal the sensor loop to start its next poll immediately."""
     if _wake_event is not None:
         _wake_event.set()
+
+
+async def mark_reachable(ctx, server_id: str, online: bool) -> None:
+    """Record whether a server's BMC answers and tell the open browsers."""
+    if online:
+        await ctx.db.execute(
+            "UPDATE servers SET is_online = 1, last_seen = CURRENT_TIMESTAMP WHERE id = ?",
+            (server_id,),
+        )
+    else:
+        await ctx.db.execute("UPDATE servers SET is_online = 0 WHERE id = ?", (server_id,))
+    await ctx.db.commit()
+    await ctx.ws.broadcast_server_status(server_id, online)
 
 
 async def _poll_one_server(server: dict, key) -> None:
@@ -74,12 +115,7 @@ async def _poll_one_server(server: dict, key) -> None:
             )
             await ctx.db.commit()
 
-        # Update server online status
-        await ctx.db.execute(
-            "UPDATE servers SET is_online = 1, last_seen = CURRENT_TIMESTAMP WHERE id = ?",
-            (server_id,),
-        )
-        await ctx.db.commit()
+        await mark_reachable(ctx, server_id, True)
 
         # Broadcast via WebSocket. Include the unit-derived `type` so the frontend can
         # drive widgets/charts by type + real name (vendor-agnostic) instead of hardcoded
@@ -96,30 +132,14 @@ async def _poll_one_server(server: dict, key) -> None:
         }
         await ctx.ws.broadcast_sensor_update(server_id, sensors_dict, now)
 
-        # 04-W6-01: EventBus removed. The former `sensor_reading` emit had no
-        # subscriber and was pure indirection — the readings are already broadcast
-        # by broadcast_sensor_update above and persisted to sensor_readings. The
-        # former `temperature_critical` emit is now a DIRECT broadcast_alert call
-        # (same try block — no asyncio.create_task indirection, log-correlated).
-        for r in readings:
-            if r["type"] == "temperature" and r["value"] is not None and r["value"] >= 80:
-                await ctx.ws.broadcast_alert(
-                    server_id=server_id,
-                    severity="critical",
-                    sensor=r["name"],
-                    message=f"{r['name']} at {r['value']}{r.get('unit') or ''} (>= 80)",
-                    value=float(r["value"]),
-                )
+        await _announce_heat(ctx, server_id, readings)
 
         # Success — clear any cooldown so a recovered server resumes polling immediately.
         _next_retry.pop(server_id, None)
 
     except TimeoutError:
         logger.warning("Sensor poll timeout for server %s", server_id)
-        await ctx.db.execute(
-            "UPDATE servers SET is_online = 0 WHERE id = ?", (server_id,)
-        )
-        await ctx.db.commit()
+        await mark_reachable(ctx, server_id, False)
         # Non-blocking cooldown — skip this server on subsequent cycles until it expires.
         _next_retry[server_id] = time.monotonic() + _COOLDOWN_SECONDS
     except Exception as e:
@@ -127,10 +147,7 @@ async def _poll_one_server(server: dict, key) -> None:
         # per server would bury that one useful line.
         if not isinstance(e, IpmitoolMissingError):
             logger.exception("Error polling server %s", server_id)
-        await ctx.db.execute(
-            "UPDATE servers SET is_online = 0 WHERE id = ?", (server_id,)
-        )
-        await ctx.db.commit()
+        await mark_reachable(ctx, server_id, False)
         # Non-blocking cooldown — skip this server on subsequent cycles until it expires.
         _next_retry[server_id] = time.monotonic() + _COOLDOWN_SECONDS
 

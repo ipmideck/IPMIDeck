@@ -13,6 +13,8 @@ from backend.core.csv_export import csv_safe, safe_filename_part
 from backend.core.i18n import get_lang, t
 from backend.core.ipmitool import ipmi_failure
 from backend.modules import get_ctx
+from backend.modules.sel import cache
+from backend.modules.sel.tasks import set_bookmark
 
 router = APIRouter()
 
@@ -40,10 +42,21 @@ async def get_sel(
     params.append(limit)
 
     rows = await ctx.db.fetchall(
-        f"SELECT * FROM sel_cache WHERE {where} ORDER BY timestamp DESC LIMIT ?",
+        f"SELECT * FROM sel_cache WHERE {where} ORDER BY id DESC LIMIT ?",
         tuple(params),
     )
-    return {"server_id": server_id, "events": rows, "total": len(rows)}
+    counts = await ctx.db.fetchall(
+        "SELECT severity, COUNT(*) AS n FROM sel_cache WHERE server_id = ? GROUP BY severity",
+        (server_id,),
+    )
+    return {
+        "server_id": server_id,
+        "events": rows,
+        "total": len(rows),
+        # Whole log, whatever the filters and the limit above.
+        "counts": {r["severity"]: r["n"] for r in counts},
+        "read_at": cache.last_read(server_id),
+    }
 
 
 @router.get("/{server_id}/info")
@@ -86,20 +99,7 @@ async def refresh_sel(server_id: str, lang: str = Depends(get_lang)):
         events = await ctx.ipmi.get_sel(
             server["host"], decrypt(server["username_enc"], key), decrypt(server["password_enc"], key)
         )
-
-        # Clear old cache for this server
-        await ctx.db.execute("DELETE FROM sel_cache WHERE server_id = ?", (server_id,))
-
-        # Insert new events
-        for ev in events:
-            await ctx.db.execute(
-                "INSERT INTO sel_cache (server_id, event_id, timestamp, sensor_name, event_type, description, severity) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (server_id, ev.get("event_id"), ev.get("timestamp"), ev.get("sensor_name"),
-                 ev.get("event_type"), ev.get("description"), ev.get("severity")),
-            )
-        await ctx.db.commit()
-
+        await cache.store_events(ctx.db, server_id, events)
         return {"success": True, "count": len(events)}
     except Exception as e:
         return {"success": False, **ipmi_failure(e, lang)}
@@ -124,6 +124,8 @@ async def clear_sel(server_id: str, lang: str = Depends(get_lang)):
         )
         await ctx.db.execute("DELETE FROM sel_cache WHERE server_id = ?", (server_id,))
         await ctx.db.commit()
+        # The next event starts again from number 1, and has to be announced.
+        await set_bookmark(server_id, 0)
 
         await ctx.db.execute(
             "INSERT INTO command_log (server_id, command_type, command_detail, result) VALUES (?, ?, ?, ?)",
@@ -142,7 +144,7 @@ async def export_sel(server_id: str, format: str = Query("csv", regex="^(csv|jso
 
     rows = await ctx.db.fetchall(
         "SELECT event_id, timestamp, sensor_name, event_type, description, severity "
-        "FROM sel_cache WHERE server_id = ? ORDER BY timestamp DESC",
+        "FROM sel_cache WHERE server_id = ? ORDER BY id DESC",
         (server_id,),
     )
 

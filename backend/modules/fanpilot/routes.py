@@ -8,10 +8,10 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.core.i18n import get_lang, t
-from backend.core.ipmi_service import is_fan_capable
+from backend.core.ipmi_service import has_fan_controls, is_fan_capable
 from backend.core.ipmitool import ERROR_CODE as IPMITOOL_MISSING
 from backend.core.ipmitool import known_missing as ipmitool_known_missing
 from backend.modules import get_ctx
@@ -20,7 +20,17 @@ from backend.modules.fanpilot.engine import (
     clean_sensor_names,
     normalize_profile_sensors,
 )
-from backend.modules.fanpilot.tasks import get_last_state, set_last_state, wake_loop
+from backend.modules.fanpilot.groups import groups_fit, load_layout, save_groups
+from backend.modules.fanpilot.tasks import (
+    announce_state,
+    detection_state,
+    get_last_state,
+    set_groups_state,
+    set_last_state,
+    start_detection,
+    stop_detection,
+    wake_loop,
+)
 from backend.modules.sensors.tasks import wake_loop as wake_sensor_loop
 
 router = APIRouter()
@@ -149,14 +159,42 @@ def _with_sensors(row: dict) -> dict:
     return row
 
 
+class FanGroup(_SensorFields):
+    """Some fan controls of a server and what they follow: a fixed speed or a profile.
+
+    With a profile, the sensors, the hysteresis and the safety limit given here count instead of
+    its own: its curve can then follow another processor for each group.
+    """
+
+    name: str = Field(min_length=1, max_length=40)
+    controls: list[int]  # empty in the only group of a server: all its fans
+    speed: int | None = Field(default=None, ge=0, le=100)
+    profile_id: int | None = None
+    source_sensors: list[str] | None = None
+    sensor_mode: SensorMode | None = None
+    hysteresis: float | None = None
+    safety_threshold: float | None = None
+    color: int | None = Field(default=None, ge=0, le=99)  # which of the web UI's group colours
+
+    @model_validator(mode="after")
+    def _one_setting(self):
+        if (self.speed is None) == (self.profile_id is None):
+            raise ValueError("a group has either a speed or a profile_id")
+        own = (self.source_sensors, self.sensor_mode, self.hysteresis, self.safety_threshold)
+        if self.speed is not None and any(value is not None for value in own):
+            raise ValueError("only a group with a profile follows a temperature")
+        return self
+
+
 class FanMode(BaseModel):
     """Mode change request. ``manual_speed`` is also accepted as ``speed`` (the JS
     client sends the latter) — see ``populate_by_name`` + ``Field(alias=...)``."""
 
     model_config = {"populate_by_name": True}
 
-    mode: str  # auto, manual, fanpilot
+    mode: str  # auto, manual, fanpilot, groups
     profile_id: int | None = None
+    groups: list[FanGroup] | None = None
     manual_speed: int | None = Field(default=None, alias="speed")
 
 
@@ -265,9 +303,25 @@ async def delete_profile(profile_id: int, lang: str = Depends(get_lang)):
         return {"success": False, "error": t("profile_not_found", lang)}
     if existing["is_preset"]:
         return {"success": False, "error": t("cannot_delete_preset", lang)}
+    if await _profile_in_use(ctx.db, profile_id):
+        return {"success": False, "error": t("profile_in_use", lang)}
     await ctx.db.execute("DELETE FROM fan_profiles WHERE id = ?", (profile_id,))
     await ctx.db.commit()
     return {"success": True}
+
+
+async def _profile_in_use(db, profile_id: int) -> bool:
+    """True while a profile is driving fans: without it they would keep their last speed."""
+    for row in await db.fetchall(
+        "SELECT s.fan_desired_mode, s.fanpilot_profile_id, l.fan_groups FROM servers s "
+        "LEFT JOIN fan_layouts l ON l.server_id = s.id WHERE s.fanpilot_enabled = 1"
+    ):
+        if row["fan_desired_mode"] == "groups":
+            if any(g.get("profile_id") == profile_id for g in json.loads(row["fan_groups"] or "[]")):
+                return True
+        elif row["fanpilot_profile_id"] == profile_id:
+            return True
+    return False
 
 
 # === Server FanPilot control ===
@@ -276,7 +330,8 @@ async def delete_profile(profile_id: int, lang: str = Depends(get_lang)):
 async def get_fanpilot_status(server_id: str, lang: str = Depends(get_lang)):
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
     server = await ctx.db.fetchone(
-        "SELECT fanpilot_enabled, fanpilot_profile_id, vendor FROM servers WHERE id = ?",
+        "SELECT fanpilot_enabled, fanpilot_profile_id, fan_desired_mode, vendor "
+        "FROM servers WHERE id = ?",
         (server_id,),
     )
     if not server:
@@ -297,7 +352,7 @@ async def get_fanpilot_status(server_id: str, lang: str = Depends(get_lang)):
     # Lenovo, generic) never has FanPilot actively driving fans, so reporting "fanpilot" would
     # be a false-active. Default a NULL/empty vendor to "dell" to match /mode's Decision G.
     if mode == "auto" and server["fanpilot_enabled"] and is_fan_capable(server["vendor"] or "dell"):
-        mode = "fanpilot"
+        mode = "groups" if server["fan_desired_mode"] == "groups" else "fanpilot"
 
     return {
         "server_id": server_id,
@@ -305,7 +360,52 @@ async def get_fanpilot_status(server_id: str, lang: str = Depends(get_lang)):
         "profile": profile,
         "mode": mode,
         "current_speed_pct": cached["speed_pct"],
+        # What each fan group is doing, and whether heat holds them all at 100%.
+        "groups": cached.get("groups", []),
+        "hot": cached.get("hot", False),
     }
+
+
+@router.get("/{server_id}/fans")
+async def get_fans(server_id: str, lang: str = Depends(get_lang)):
+    """Which fans can be told apart on this server, and the groups they are divided into."""
+    ctx = get_ctx()
+    server = await ctx.db.fetchone("SELECT host, vendor FROM servers WHERE id = ?", (server_id,))
+    if not server:
+        return {"success": False, "error": t("server_not_found", lang)}
+    vendor = server["vendor"] or "dell"
+    return {
+        "success": True,
+        "supported": has_fan_controls(vendor),
+        **await load_layout(ctx.db, server_id, server["host"], vendor),
+        "detection": detection_state(server_id),
+    }
+
+
+@router.post("/{server_id}/fans/detect")
+async def detect_fans(server_id: str, lang: str = Depends(get_lang)):
+    """Start finding out which fans each command moves. Follow it with GET /{server_id}/fans."""
+    ctx = get_ctx()
+    server = await ctx.db.fetchone(
+        "SELECT id, host, username_enc, password_enc, vendor, fan_desired_mode, "
+        "fan_desired_speed FROM servers WHERE id = ?",
+        (server_id,),
+    )
+    if not server:
+        return {"success": False, "error": t("server_not_found", lang)}
+    if not has_fan_controls(server["vendor"] or "dell"):
+        return {"success": False, "error": t("fan_groups_unsupported", lang)}
+    if detection_state(server_id)["running"]:
+        return {"success": False, "error": t("fan_detection_running", lang)}
+    start_detection(server)
+    return {"success": True}
+
+
+@router.delete("/{server_id}/fans/detect")
+async def stop_detecting_fans(server_id: str):
+    """Stop the recognition. The fans go back to what they were doing within a few seconds."""
+    stop_detection(server_id)
+    return {"success": True}
 
 
 @router.post("/{server_id}/mode")
@@ -320,6 +420,8 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
     )
     if not server:
         return {"success": False, "error": t("server_not_found", lang)}
+    if detection_state(server_id)["running"]:
+        return {"success": False, "error": t("fan_detection_running", lang)}
 
     key = auth.get_encryption_key()
     host = server["host"]
@@ -393,14 +495,32 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
         # The loop will overwrite `speed_pct` on its first tick; until then the UI
         # shows '--' which is honest (we don't know yet).
         set_last_state(server_id, "fanpilot")
-        # Wake the loop so the first tick happens within ~1s instead of up to 30s.
-        wake_loop()
+    elif body.mode == "groups":
+        if any(_has_non_finite(g) for g in body.groups or []):
+            return _non_finite_response(lang)
+        layout = await load_layout(ctx.db, server_id, host, vendor)
+        groups = [g.model_dump(exclude_none=True) for g in body.groups or []]
+        if not is_fan_capable(vendor) or not groups_fit(groups, layout["controls"]):
+            return {"success": False, "error": t("fan_groups_invalid", lang)}
+        for profile_id in {g["profile_id"] for g in groups if "profile_id" in g}:
+            if not await ctx.db.fetchone("SELECT 1 FROM fan_profiles WHERE id = ?", (profile_id,)):
+                return {"success": False, "error": t("profile_not_found", lang)}
+        await save_groups(ctx.db, server_id, host, vendor, groups)
+        await ctx.db.execute(
+            "UPDATE servers SET fanpilot_enabled = 1, "
+            "fan_desired_mode = 'groups', fan_desired_speed = NULL WHERE id = ?",
+            (server_id,),
+        )
+        # As for a profile: the loop writes the speeds, and says so once they are accepted.
+        set_groups_state(server_id)
     else:
         return {"success": False, "error": f"Invalid mode: {body.mode}"}
 
     await ctx.db.commit()
-    # All three valid modes (auto/manual/fanpilot) change fan state on the BMC,
-    # so wake the sensor loop to read back the new RPMs within ~5s instead of
+    if body.mode in ("fanpilot", "groups"):
+        # The first tick happens within ~1s instead of up to 30s.
+        wake_loop()
+    # Every mode changes fan state on the BMC, so wake the sensor loop to read back the new RPMs within ~5s instead of
     # waiting up to one poll interval.
     wake_sensor_loop()
 
@@ -428,4 +548,7 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
             "error": t(code, lang),
             **({"error_code": code} if code == IPMITOOL_MISSING else {}),
         }
+    # FanPilot and the groups are announced by the loop, once its first write has been accepted.
+    if body.mode not in ("fanpilot", "groups"):
+        await announce_state(ctx, server_id)
     return {"success": True, "mode": body.mode}

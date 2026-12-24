@@ -64,6 +64,8 @@ _ALLOWED_APP_CONFIG_KEYS = {
     # seconds ("auto" | "show" | "hide") and dateFormat ("language" | "iso").
     # Validated and re-serialized by _validate_display_datetime before it is stored.
     "display.datetime",
+    # The 3D drawing chosen by hand for a server: a JSON object string, model id by server id.
+    "rack.models",
 }
 
 _DISPLAY_DATETIME_ENUMS = {
@@ -95,6 +97,47 @@ def _validate_display_datetime(value: object) -> str | None:
     if not isinstance(zone, str) or not _TIME_ZONE_RE.fullmatch(zone):
         return None
     return json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+
+
+_RACK_MODELS_MAX_RAW = 65536
+_RACK_ID_RE = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
+_RACK_NAME_RE = re.compile(r"[^\x00-\x1f\x7f]{0,64}")
+
+
+def _is_model_pick(pick: object) -> bool:
+    """The id of a drawing, or the name and height of a server that has none."""
+    if isinstance(pick, str):
+        return bool(_RACK_ID_RE.fullmatch(pick))
+    return (
+        isinstance(pick, dict) and set(pick) == {"name", "units"}
+        and isinstance(pick["name"], str) and bool(_RACK_NAME_RE.fullmatch(pick["name"]))
+        and type(pick["units"]) is int and 1 <= pick["units"] <= 5
+    )
+
+
+def _validate_rack_models(value: object) -> str | None:
+    """Return the canonical JSON for a valid rack.models value, or None if invalid.
+
+    Whether a drawing exists is up to the browser, which has them: an unknown one is ignored.
+    """
+    if not isinstance(value, str) or len(value) > _RACK_MODELS_MAX_RAW:
+        return None
+    try:
+        parsed = json.loads(value)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(parsed, dict) or not all(
+        _RACK_ID_RE.fullmatch(server_id) and _is_model_pick(pick)
+        for server_id, pick in parsed.items()
+    ):
+        return None
+    return json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+
+
+_JSON_APP_CONFIG = {
+    "display.datetime": _validate_display_datetime,
+    "rack.models": _validate_rack_models,
+}
 
 
 # Readable here but NOT writable. Whether IPMIDeck may check for a newer version on its own is an
@@ -140,8 +183,9 @@ async def put_app_config_value(key: str, body: AppConfigValueBody):
     """
     if key not in _ALLOWED_APP_CONFIG_KEYS:
         return {"success": False, "error": "key_not_allowed"}
-    if key == "display.datetime":
-        canonical = _validate_display_datetime(body.value)
+    validate = _JSON_APP_CONFIG.get(key)
+    if validate is not None:
+        canonical = validate(body.value)
         if canonical is None:
             return {"success": False, "error": "invalid_value"}
         from backend.main import db
@@ -315,6 +359,19 @@ async def gen_cert():
         return {"success": True, "cert_path": str(cert_path), "key_path": str(key_path)}
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+@router.get("/system/https", dependencies=[Depends(require_auth)])
+async def get_https():
+    """The stored HTTPS setting and certificate paths, so the settings page shows them."""
+    from backend.main import config
+
+    return {
+        "success": True,
+        "https": config.server.https,
+        "cert_path": config.server.cert_file or "",
+        "key_path": config.server.key_file or "",
+    }
 
 
 @router.put("/system/https", dependencies=[Depends(require_auth)])

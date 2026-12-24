@@ -40,7 +40,7 @@ UPDATE POLICY:
 from __future__ import annotations
 
 # The pinned route SURFACE contract (verified live, post-lifespan, at Phase-6 tip b207817).
-# 65 HTTP (path, method) entries + the ("/ws", "") WebSocketRoute entry = 66 tuples.
+# 69 HTTP (path, method) entries + the ("/ws", "") WebSocketRoute entry = 70 tuples.
 # Methods are the explicitly-declared verbs (auto-added HEAD/OPTIONS excluded). Some paths
 # repeat with different methods (e.g. /api/servers GET+POST) — that is correct.
 EXPECTED = {
@@ -67,6 +67,10 @@ EXPECTED = {
     ("/api/modules/fanpilot/profiles/{profile_id}", "DELETE"),
     ("/api/modules/fanpilot/profiles/{profile_id}", "GET"),
     ("/api/modules/fanpilot/profiles/{profile_id}", "PUT"),
+    # Fan groups: which fans can be told apart, and starting or stopping their recognition.
+    ("/api/modules/fanpilot/{server_id}/fans", "GET"),
+    ("/api/modules/fanpilot/{server_id}/fans/detect", "DELETE"),
+    ("/api/modules/fanpilot/{server_id}/fans/detect", "POST"),
     ("/api/modules/fanpilot/{server_id}/mode", "POST"),
     ("/api/modules/fanpilot/{server_id}/status", "GET"),
     ("/api/modules/fru/{server_id}", "GET"),
@@ -97,6 +101,7 @@ EXPECTED = {
     ("/api/system/energy-resets", "GET"),
     ("/api/system/gen-cert", "POST"),
     ("/api/system/history-csv", "GET"),
+    ("/api/system/https", "GET"),
     ("/api/system/https", "PUT"),
     # Installs ipmitool when it is missing: auth required, refused with the login off or in demo.
     ("/api/system/ipmitool/install", "POST"),
@@ -160,7 +165,7 @@ def test_route_surface_is_invariant(client):
 
 
 def test_route_surface_counts(client):
-    """Exactly 65 HTTP (path, method) entries + exactly 1 /ws entry.
+    """Exactly 69 HTTP (path, method) entries + exactly 1 /ws entry.
 
     A count regression is named even before the full set diff, so an added/removed route
     is caught at the coarsest granularity first.
@@ -168,7 +173,7 @@ def test_route_surface_counts(client):
     live = _live_surface(client.app)
     ws_entries = {entry for entry in live if entry == ("/ws", "")}
     http_entries = live - ws_entries
-    assert len(http_entries) == 65, (
-        f"expected 65 HTTP (path, method) entries, found {len(http_entries)}"
+    assert len(http_entries) == 69, (
+        f"expected 69 HTTP (path, method) entries, found {len(http_entries)}"
     )
     assert len(ws_entries) == 1, f"expected exactly 1 /ws entry, found {len(ws_entries)}"

@@ -73,7 +73,7 @@ async def power_command(server_id: str, body: PowerAction, lang: str = Depends(g
     now = time.time()
     last = _last_command.get(server_id, 0)
     if now - last < RATE_LIMIT_SECONDS:
-        return {"success": False, "error": f"Rate limited — wait {RATE_LIMIT_SECONDS}s between commands"}
+        return {"success": False, "error": t("power_too_soon", lang)}
 
     valid_actions = {"on", "soft", "off", "reset", "cycle"}
     if body.action not in valid_actions:

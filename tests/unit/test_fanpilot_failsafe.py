@@ -139,9 +139,9 @@ async def test_recovery_realigns_fanpilot_intent(monkeypatch):
     realign = _intent_realign_updates(db)
     assert realign, "recovery must realign fan_desired_mode for a recovered fanpilot server"
     assert any(
-        "fan_desired_mode = 'auto'" in sql and "fan_desired_mode = 'fanpilot'" in sql
+        "fan_desired_mode = 'auto'" in sql and "fan_desired_mode IN ('fanpilot', 'groups')" in sql
         for sql in realign
-    ), "the realignment UPDATE must be SCOPED WHERE fan_desired_mode = 'fanpilot'"
+    ), "the realignment UPDATE must be SCOPED to the modes the loop drives"
     # The unconditional fanpilot_enabled=0 anchor still runs as a SEPARATE statement.
     assert _enabled_updates(db), "the fanpilot_enabled=0 idempotency anchor must still run"
 
@@ -158,7 +158,7 @@ async def test_recovery_never_unconditionally_clears_manual_pin(monkeypatch):
         {"fanpilot.failsafe_mode": "fixed", "fanpilot.failsafe_speed": "100"},
     )
     for sql in _intent_realign_updates(db):
-        assert "fan_desired_mode = 'fanpilot'" in sql, (
+        assert "fan_desired_mode IN ('fanpilot', 'groups')" in sql, (
             "an unscoped fan_desired_mode='auto' UPDATE would wipe a deliberate 'manual' pin "
             f"(GPU-cook regression); offending SQL: {sql!r}"
         )
@@ -247,6 +247,34 @@ async def test_persistence_preserved_bmc_auto(monkeypatch):
     state = fp_tasks.get_last_state("srv-1")
     assert state["mode"] == "auto"
     assert state["speed_pct"] is None
+
+
+async def test_recovery_tells_open_pages_that_fanpilot_stopped(monkeypatch):
+    """The dashboard must not keep showing "FanPilot active" after the fail-safe."""
+    ws = _LoopWS()
+    real_install = _install
+
+    def _install_with_ws(config, ipmi):
+        db, ipmi, prev = real_install(config, ipmi)
+        set_ctx(ModuleContext(db=db, ipmi=ipmi, ws=ws, config=None))
+        return db, ipmi, prev
+
+    monkeypatch.setitem(globals(), "_install", _install_with_ws)
+    await _run_recovery(
+        monkeypatch, {"fanpilot.failsafe_mode": "fixed", "fanpilot.failsafe_speed": "80"}
+    )
+    assert [(s["mode"], s["speed_pct"]) for s in ws.status] == [("manual", 80)]
+
+
+async def test_recovery_survives_a_failing_announcement(monkeypatch):
+    """The message to the pages is display only: it must not break the fail-safe."""
+
+    class _BrokenWS:
+        async def broadcast_fanpilot_status(self, **_kwargs):
+            raise RuntimeError("socket gone")
+
+    ctx = ModuleContext(db=None, ipmi=None, ws=_BrokenWS(), config=None)
+    await fp_tasks.announce_state(ctx, "srv-1")
 
 
 # === D-14: monitoring-only vendors are SKIPPED in the loop (one alert, no config mutation,

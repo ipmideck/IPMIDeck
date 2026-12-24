@@ -85,6 +85,11 @@ async def test_sensor_poll_does_not_print_a_traceback(monkeypatch, caplog):
             async def commit():
                 return None
 
+        class ws:
+            @staticmethod
+            async def broadcast_server_status(server_id, online):
+                assert online is False
+
         ipmi = LocalIPMIService()
 
     import backend.core.crypto

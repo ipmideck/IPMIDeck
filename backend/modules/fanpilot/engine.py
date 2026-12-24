@@ -149,6 +149,11 @@ class FanPilotController:
         self._last_speed: int | None = None
         self._safety_active = False
 
+    @property
+    def over_limit(self) -> bool:
+        """True while the safety override holds the fans at 100%."""
+        return self._safety_active
+
     def compute_fan_speed(
         self, curve_points: list[dict], current_temp: float, safety_temp: float | None = None
     ) -> int:

@@ -306,13 +306,16 @@ def _purge_server_state(server_id: str, host: str | None) -> None:
 
 @router.delete("/{server_id}")
 async def delete_server(server_id: str):
+    from backend.modules.sel.tasks import bookmark_key
     from backend.main import db
     # Read the host before the row is gone — it keys the per-BMC command lock.
     row = await db.fetchone("SELECT host FROM servers WHERE id = ?", (server_id,))
     await db.execute("DELETE FROM servers WHERE id = ?", (server_id,))
-    # The event-log bookmark has no foreign key, so the cascade does not reach it.
+    # The event-log bookmark has no foreign key, so the cascade does not reach it. The second key
+    # is the one earlier versions used.
     await db.execute(
-        "DELETE FROM app_config WHERE key = ?", (f"sel:last_seen_id:{server_id}",)
+        "DELETE FROM app_config WHERE key IN (?, ?)",
+        (bookmark_key(server_id), f"sel:last_seen_id:{server_id}"),
     )
     await db.commit()
     _purge_server_state(server_id, row["host"] if row else None)
@@ -353,6 +356,8 @@ async def test_raw_connection(body: TestCredentials, lang: str = Depends(get_lan
 async def test_connection(server_id: str, lang: str = Depends(get_lang)):
     from backend.main import db, auth, ipmi_service
     from backend.core.crypto import decrypt
+    from backend.modules import get_ctx
+    from backend.modules.sensors.tasks import mark_reachable
 
     server = await db.fetchone(
         "SELECT host, username_enc, password_enc FROM servers WHERE id = ?", (server_id,)
@@ -372,19 +377,13 @@ async def test_connection(server_id: str, lang: str = Depends(get_lang)):
         user = decrypt(server["username_enc"], key)
         pwd = decrypt(server["password_enc"], key)
     except Exception:
-        await db.execute("UPDATE servers SET is_online = 0 WHERE id = ?", (server_id,))
-        await db.commit()
+        await mark_reachable(get_ctx(), server_id, False)
         return {"success": False, "error": t("credentials_unreadable", lang)}
 
     try:
         status = await ipmi_service.get_power_status(host, user, pwd)
-        await db.execute(
-            "UPDATE servers SET is_online = 1, last_seen = CURRENT_TIMESTAMP WHERE id = ?",
-            (server_id,),
-        )
-        await db.commit()
+        await mark_reachable(get_ctx(), server_id, True)
         return {"success": True, "power_status": status}
     except Exception as e:
-        await db.execute("UPDATE servers SET is_online = 0 WHERE id = ?", (server_id,))
-        await db.commit()
+        await mark_reachable(get_ctx(), server_id, False)
         return {"success": False, **ipmi_failure(e, lang)}

@@ -36,9 +36,17 @@ module = ModuleManifest(
         {
             "id": "sensors-voltages",
             "name": "Voltages",
-            "description": "Voltage rails and PSU status overview",
-            "sizes": ["1x2", "2x2"],
-            "default_size": "1x2",
+            "description": "Board and power supply voltages, as a list or a chart",
+            "sizes": ["1x2", "2x2", "3x2", "4x2"],
+            "default_size": "2x2",
+            "category": "monitoring",
+        },
+        {
+            "id": "sensors-servers",
+            "name": "All Servers",
+            "description": "Every server with its power state, highest temperature and power draw",
+            "sizes": ["2x2", "3x2", "4x2", "6x2"],
+            "default_size": "3x2",
             "category": "monitoring",
         },
         {
