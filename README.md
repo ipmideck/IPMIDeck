@@ -38,6 +38,9 @@ IPMIDeck is a self-hosted dashboard that connects to your servers' BMC (Baseboar
 ### FanPilot — Intelligent Fan Control
 - Visual drag-and-drop fan curve editor
 - Built-in profiles: Silent, Balanced, Performance, Full Speed, Custom
+- A profile can follow up to eight temperature sensors, by the hottest or by their average
+- Fan groups (Dell, Supermicro): each group has its own fixed speed or profile, the temperatures it
+  follows, hysteresis and limit
 - Configurable hysteresis to prevent fan oscillation
 - Safety override: fans go to 100% above critical temperature
 - Autonomous loop — works independently of the dashboard
@@ -62,7 +65,16 @@ IPMIDeck is a self-hosted dashboard that connects to your servers' BMC (Baseboar
 
 ### Multi-Server Dashboard
 - Manage multiple BMCs from a single instance
-- Panoramic view with status overview of all servers
+- Servers page with the state of every server, and power or fan commands for several at once
+- 3D rack view: open a server to look inside it and read its parts, with the ones out of range in
+  colour. Click fans and a processor to make a group that follows its temperature
+- 3D models: PowerEdge R510, R610, R620, R630, R710, R720, R730, R740 (also the xd versions) and
+  R770, ProLiant DL360 Gen9, DL380p Gen8 and DL380 Gen9, System x3550 M4 and x3650 M4, SuperChassis
+  826, 846 and 847, SuperServer 5018D. A switch puts the front bezels on
+- Your model is recognised from the hardware data, or chosen when you add the server. A server that
+  is not drawn gets a neutral one, with the height and the name you give it.
+  **Settings → 3D catalog** shows all the models in a rack of their own
+- The rack and the catalog can fill the whole screen, also on a phone
 
 ![IPMIDeck server switcher popover listing multiple servers across vendors from a single instance](docs/screenshots/server-switcher.png)
 
@@ -374,7 +386,7 @@ ipmideck/
 │   ├── src/
 │   │   ├── pages/           # Dashboard, FanPilot, SEL, FRU, Settings, Login, Setup
 │   │   ├── components/      # common/, dashboard/, layout/
-│   │   ├── modules/         # per-module widgets (sensors, fanpilot, power)
+│   │   ├── modules/         # per-module widgets; rack/ holds the 3D view and its models
 │   │   ├── stores/          # Zustand stores
 │   │   ├── hooks/           # useWebSocket, useKeyboardShortcuts, …
 │   │   ├── i18n/locales/    # 12 language catalogs
@@ -532,8 +544,8 @@ picker when you add a server:
 
 | Vendor | Fan control | Tier | Notes |
 |---|---|---|---|
-| **Dell PowerEdge** (iDRAC) | Yes | Tested | Raw iDRAC fan commands, validated on real hardware (PowerEdge R720) |
-| **Supermicro** (X10+) | Yes | Experimental | Both fan zones |
+| **Dell PowerEdge** (iDRAC) | Yes, except recent iDRAC firmware | Tested | Raw iDRAC fan commands, validated on real hardware (PowerEdge R720). iDRAC9 refuses them from firmware 3.34.34.34 on |
+| **Supermicro** (X10+) | Yes | Experimental | Both fan zones, together or as separate groups |
 | **IBM System x** (IMM) | Yes | Experimental | Dual fan bank |
 | **HPE ProLiant** (iLO) | No | Monitoring-only | iLO exposes no IPMI fan-control interface |
 | **Lenovo ThinkSystem** (XCC) | No | Monitoring-only | No reliable in-band restore path |
@@ -541,6 +553,15 @@ picker when you add a server:
 
 Monitoring-only vendors still get full sensor, power, SEL and FRU support — FanPilot simply leaves
 their fans under BMC control rather than sending raw commands it cannot confirm.
+
+**Recent Dell firmware refuses fan commands.** Dell withdrew them from iDRAC9 (PowerEdge R640, R740
+and later) with firmware 3.34.34.34. From that version on the server answers `Insufficient privilege
+level`, whatever the user's rights, and the iDRAC keeps control of the fans. Sensors, power, SEL and
+FRU work as before. We have not been able to test iDRAC10 (R770) yet.
+
+**Fan groups do not assume which command moves which fan.** You start the detection from the
+FanPilot page or from the rack: it raises one control at a time for one or two minutes and watches
+which fans speed up. A server whose fans only move together keeps the other modes.
 
 ---
 

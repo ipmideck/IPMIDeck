@@ -83,9 +83,10 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
   Date and time**, pick an IANA time zone, a 24- or 12-hour clock, seconds, and ISO `YYYY-MM-DD`
   dates, whatever the interface language or the container's `TZ`. Nothing changes until you do.
   ([#16](https://github.com/ipmideck/IPMIDeck/issues/16))
-- **A fan profile can follow several temperature sensors.** Tick up to eight in the profile
-  settings and choose whether the curve follows the hottest or their average. The safety override
-  always watches the hottest, and if any of them stops reporting the fans still fail safe.
+- **Fan groups, and fan profiles that follow several sensors.** On Dell and Supermicro, split the
+  fans into groups, each with its own colour, speed or profile and processor to follow. The app
+  finds out which fans it can set apart. Profiles can follow up to eight sensors. Too much heat
+  still means 100%.
   ([#19](https://github.com/ipmideck/IPMIDeck/issues/19))
 
 ### Changed
@@ -94,6 +95,25 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
   ever passed it to `ipmitool`.
 - **`config.example.yaml` matches the real defaults.** Polling intervals are 30s, and the
   example's `command_timeout: 10` is gone: a real BMC's sensor listing can take about 16 seconds.
+- **The interface is easier to read, and to use by touch or keyboard.** Text is larger, buttons
+  on a phone are finger-sized, the fan curve can be edited from the keyboard, and deleting a
+  server or a fan profile asks first.
+- **The command palette's actions do something.** In Ctrl+K, power on, power off, power cycle and
+  the built-in fan profiles now act on the current server, whose name is shown. Power off is a
+  clean shutdown, and it and the power cycle ask first.
+- **The dashboard shows voltages over time, recent events and all servers.** Voltages has a chart
+  view, one line per voltage. Two new widgets list the latest log entries, and every server with
+  its state, hottest temperature and power draw. A dashboard you arranged stays as it is.
+- **A new Servers page shows and controls every server, also in a 3D rack.** Act on several at once,
+  with a clean or forced shutdown. In the rack, full screen if you like, open a server to look
+  inside, group its fans, put its bezel on. 25 models from Dell, HPE, IBM and Supermicro are
+  drawn; pick yours when you add a server.
+- **The event log fills by itself, newest first, and its alerts arrive.** It was empty until you
+  pressed Refresh, showed the time in place of the sensor, and most new events raised no
+  notification. Alerts now name the server, and a temperature that stays too high is announced once.
+- **Fan and power commands act at once, and Manual waits for your speed.** They no longer queue
+  behind the periodic readings, which could take over ten seconds on a slow BMC. Choosing Manual
+  only opens the slider: the fans change when you press Apply.
 
 ### Fixed
 
@@ -108,6 +128,9 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
 - **The container can serve HTTPS.** The image now starts through the `ipmideck` command, which
   sets up the certificate; `https` used to be silently ignored in Docker while the log announced
   it. The health check follows the scheme actually served.
+- **Charts, sensor states and fan status show what really happened.** The 1H, 24H and 7D charts were
+  empty for sensors with a space in their name, readings past a BMC's limits looked normal, a
+  refused fan command was announced as done, and FanPilot could look active after it had stopped.
 - **One bad fan curve no longer stops FanPilot for every server.** An unusable curve, including
   `NaN` or `Infinity` points, now runs that server's fans at 100% and says why in a notification
   and the command log, while other servers keep their curves.
