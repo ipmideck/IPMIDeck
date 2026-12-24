@@ -1,0 +1,1 @@
+import{on as e,un as t}from"./index-CbjHECL9.js";var n=t(e(),1);function r(e,t){n.useEffect(()=>{let t=e.current;if(!t)return;let n=document.documentElement,r=new ResizeObserver(()=>n.style.setProperty(`--bottom-bar`,`${t.offsetHeight}px`));return r.observe(t),()=>{r.disconnect(),n.style.removeProperty(`--bottom-bar`)}},[e,t])}export{r as t};
