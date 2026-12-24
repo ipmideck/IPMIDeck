@@ -156,7 +156,7 @@ function GroupBody({ group }: { group: BodyGroup }) {
             {block.text}
           </pre>
         ) : (
-          <p key={pi} className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
+          <p key={pi} className="mt-2 text-sm leading-relaxed text-muted-foreground">
             {inline(block.text)}
           </p>
         ),
@@ -166,7 +166,7 @@ function GroupBody({ group }: { group: BodyGroup }) {
           {group.items.map((item, ii) => (
             <li
               key={ii}
-              className="flex gap-2 text-[13px] leading-relaxed text-muted-foreground"
+              className="flex gap-2 text-sm leading-relaxed text-muted-foreground"
             >
               <span aria-hidden="true" className="mt-[8px] h-1 w-1 shrink-0 rounded-full bg-muted-foreground/60" />
               <span className="min-w-0">{inline(item)}</span>
@@ -191,7 +191,7 @@ export function ReleaseNotesBody({ body, className }: { body: string; className?
             className="rounded-lg border border-warning/40 bg-warning/10 px-3.5 py-3"
           >
             {group.heading && (
-              <h4 className="flex items-start gap-2 text-[13px] font-semibold text-foreground">
+              <h4 className="flex items-start gap-2 text-sm font-semibold text-foreground">
                 <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
                 <span className="min-w-0">{inline(group.heading)}</span>
               </h4>
@@ -201,7 +201,7 @@ export function ReleaseNotesBody({ body, className }: { body: string; className?
         ) : (
           <div key={gi}>
             {group.heading && (
-              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              <h4 className="text-xs font-semibold text-muted-foreground">
                 {plainText(group.heading)}
               </h4>
             )}

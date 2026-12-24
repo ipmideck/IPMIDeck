@@ -66,24 +66,24 @@ function renderSection(hasUser: boolean) {
   );
 }
 
-/** The current-password input, identified by its placeholder i18n key. */
+/** The current-password input, identified by its label i18n key. */
 function currentPasswordInput(): HTMLElement | null {
-  return screen.queryByPlaceholderText(/settings\.currentPasswordPlaceholder|current password/i);
+  return screen.queryByLabelText(/settings\.currentPasswordPlaceholder|current password/i);
 }
 
-/** The username input, identified by its placeholder i18n key. */
+/** The username input, identified by its label i18n key. */
 function usernameInput(): HTMLElement {
-  return screen.getByPlaceholderText(/settings\.secUsernamePlaceholder|username/i);
+  return screen.getByLabelText(/settings\.secUsernamePlaceholder|username/i);
 }
 
-/** The NEW-password input, identified by its placeholder i18n key. */
+/** The NEW-password input, identified by its label i18n key. */
 function newPasswordInput(): HTMLElement {
-  return screen.getByPlaceholderText(/settings\.secPasswordPlaceholder|new password/i);
+  return screen.getByLabelText(/settings\.secPasswordPlaceholder|new password/i);
 }
 
-/** The confirm-new-password input, identified by its placeholder i18n key. */
+/** The confirm-new-password input, identified by its label i18n key. */
 function confirmPasswordInput(): HTMLElement {
-  return screen.getByPlaceholderText(/settings\.secConfirmNewPasswordPlaceholder|confirm new password/i);
+  return screen.getByLabelText(/settings\.secConfirmNewPasswordPlaceholder|confirm new password/i);
 }
 
 function enableButton(): HTMLElement {
@@ -108,7 +108,7 @@ describe("SecuritySection — the approved Current password field (SEC-05 / D2)"
     const user = userEvent.setup();
     renderSection(true);
 
-    // Fields are addressed by placeholder, never by position: the form's field
+    // Fields are addressed by label, never by position: the form's field
     // ORDER is a UX decision that has already changed once, and a positional
     // lookup silently types into the wrong box when it does.
     await user.type(usernameInput(), "newadmin");

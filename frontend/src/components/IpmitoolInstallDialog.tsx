@@ -138,14 +138,14 @@ export function IpmitoolInstallDialog({
             </div>
             <Dialog.Close
               disabled={phase === "installing"}
-              className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+              className="-mr-1.5 inline-flex min-h-(--control-min) min-w-(--control-min) shrink-0 items-center justify-center rounded-md text-muted-foreground md:min-h-8 md:min-w-8 transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
               aria-label={t("common.close")}
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </Dialog.Close>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 text-[13px] leading-relaxed">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 text-sm leading-relaxed">
             {phase === "done" && (
               <p role="status" className="flex items-start gap-2 text-foreground">
                 <CircleCheck className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden="true" />
@@ -232,7 +232,7 @@ export function IpmitoolInstallDialog({
                         href={pkg.page}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-block font-medium text-primary underline-offset-2 hover:underline"
+                        className="inline-block font-medium text-link underline-offset-2 hover:underline"
                       >
                         {t("ipmitoolInstall.windows.page")}
                       </a>
@@ -271,7 +271,7 @@ export function IpmitoolInstallDialog({
                 <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-muted-foreground">
                   {t("ipmitoolInstall.output")}
                 </summary>
-                <pre className="max-h-48 overflow-auto border-t border-border px-3 py-2 font-mono text-[11px] leading-snug text-foreground">
+                <pre className="max-h-48 overflow-auto border-t border-border px-3 py-2 font-mono text-2xs leading-snug text-foreground">
                   {result.output}
                 </pre>
               </details>
@@ -280,7 +280,7 @@ export function IpmitoolInstallDialog({
 
           <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
             {phase === "done" ? (
-              <Dialog.Close className="rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted">
+              <Dialog.Close className="min-h-(--control-min) rounded-md border border-border px-3 py-1.5 text-sm md:min-h-8 font-medium hover:bg-muted">
                 {t("common.close")}
               </Dialog.Close>
             ) : (
@@ -289,7 +289,7 @@ export function IpmitoolInstallDialog({
                   type="button"
                   onClick={() => void onRecheck()}
                   disabled={phase === "installing"}
-                  className="rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted disabled:opacity-50"
+                  className="min-h-(--control-min) rounded-md border border-border px-3 py-1.5 text-sm md:min-h-8 font-medium hover:bg-muted disabled:opacity-50"
                 >
                   {t("banner.ipmitoolRecheck")}
                 </button>
@@ -299,7 +299,7 @@ export function IpmitoolInstallDialog({
                     onClick={install}
                     disabled={phase === "installing"}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-70",
+                      "inline-flex min-h-(--control-min) items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 md:min-h-8 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-70",
                     )}
                   >
                     {/* The spinner takes the icon's place, so the button keeps its width. */}

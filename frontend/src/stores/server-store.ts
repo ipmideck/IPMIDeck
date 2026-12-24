@@ -42,9 +42,10 @@ export const useServerStore = create<ServerState>((set) => ({
   setContextServer: (id) => set({ contextServerId: id }),
 
   updateServerStatus: (id, isOnline) =>
-    set((state) => ({
-      servers: state.servers.map((s) =>
-        s.id === id ? { ...s, is_online: isOnline } : s
-      ),
-    })),
+    // Sent at every poll: only a real change may replace the list everything else reads.
+    set((state) =>
+      state.servers.some((s) => s.id === id && !!s.is_online !== isOnline)
+        ? { servers: state.servers.map((s) => (s.id === id ? { ...s, is_online: isOnline } : s)) }
+        : state
+    ),
 }));

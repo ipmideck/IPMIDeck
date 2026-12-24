@@ -107,7 +107,7 @@ function Steps({
             key={i}
             aria-current={active ? "step" : undefined}
             className={cn(
-              "flex items-center gap-2.5 text-[13px]",
+              "flex items-center gap-2.5 text-sm",
               done || active ? "text-foreground" : "text-muted-foreground",
             )}
           >
@@ -116,7 +116,7 @@ function Steps({
               className={cn(
                 "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
                 done && "border-success/50 bg-success/15 text-success",
-                active && "border-primary/50 bg-primary/10 text-primary",
+                active && "border-primary/50 bg-primary/10 text-link",
                 !done && !active && "border-border text-muted-foreground",
               )}
             >
@@ -125,7 +125,7 @@ function Steps({
               ) : active ? (
                 <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
               ) : (
-                <span className="font-mono text-[10px]">{i + 1}</span>
+                <span className="font-mono text-2xs">{i + 1}</span>
               )}
             </span>
             <span className={cn(active && "font-medium")}>{label}</span>
@@ -219,7 +219,7 @@ export function UpdateDialog() {
                 aria-hidden="true"
                 className={cn(
                   "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
-                  isSecurity ? "bg-danger/10 text-danger" : "bg-primary/10 text-primary",
+                  isSecurity ? "bg-danger/10 text-danger" : "bg-primary/10 text-link",
                 )}
               >
                 {isSecurity ? <ShieldAlert className="h-4.5 w-4.5" /> : <Sparkles className="h-4.5 w-4.5" />}
@@ -230,7 +230,7 @@ export function UpdateDialog() {
                     {t("updateDialog.title", { version: target ?? "" })}
                   </Dialog.Title>
                   {isSecurity && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-[11px] font-medium text-danger">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-2xs font-medium text-danger">
                       <ShieldAlert className="h-3 w-3" aria-hidden="true" />
                       {t("updates.securityRelease")}
                     </span>
@@ -245,7 +245,7 @@ export function UpdateDialog() {
             </div>
             <Dialog.Close
               disabled={locked}
-              className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+              className="-mr-1.5 inline-flex min-h-(--control-min) min-w-(--control-min) shrink-0 items-center justify-center rounded-md text-muted-foreground md:min-h-8 md:min-w-8 transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
               aria-label={t("common.close")}
             >
               <X className="h-4 w-4" aria-hidden="true" />
@@ -286,7 +286,7 @@ export function UpdateDialog() {
 
           <section
             aria-label={t("updateDialog.installHeading")}
-            className="space-y-3 border-t border-border bg-muted/30 px-5 py-4 text-[13px] leading-relaxed sm:px-6"
+            className="space-y-3 border-t border-border bg-muted/30 px-5 py-4 text-sm leading-relaxed sm:px-6"
           >
             {phase === "idle" && plan?.automatic && (
               <p className="max-w-[70ch] text-muted-foreground">
@@ -354,7 +354,7 @@ export function UpdateDialog() {
                     <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-muted-foreground">
                       {t("updateDialog.output")}
                     </summary>
-                    <pre className="max-h-48 overflow-auto border-t border-border px-3 py-2 font-mono text-[11px] leading-snug text-foreground">
+                    <pre className="max-h-48 overflow-auto border-t border-border px-3 py-2 font-mono text-2xs leading-snug text-foreground">
                       {snapshot.output}
                     </pre>
                   </details>
@@ -407,7 +407,7 @@ export function UpdateDialog() {
             </a>
             <div className="ml-auto flex items-center gap-2">
               {!locked && (
-                <Dialog.Close className="min-h-[--control-min] rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted md:min-h-8">
+                <Dialog.Close className="min-h-(--control-min) rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted md:min-h-8">
                   {phase === "idle" && plan?.automatic ? t("updateDialog.later") : t("common.close")}
                 </Dialog.Close>
               )}
@@ -416,7 +416,7 @@ export function UpdateDialog() {
                   type="button"
                   onClick={() => void start()}
                   disabled={locked}
-                  className="inline-flex min-h-[--control-min] items-center gap-1.5 rounded-md bg-primary px-3.5 py-1.5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-70 md:min-h-8"
+                  className="inline-flex min-h-(--control-min) items-center gap-1.5 rounded-md bg-primary px-3.5 py-1.5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-70 md:min-h-8"
                 >
                   {locked ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />

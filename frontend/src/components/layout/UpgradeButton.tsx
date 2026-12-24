@@ -45,7 +45,7 @@ export function UpgradeButton({ className, onOpen }: UpgradeButtonProps) {
         "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         isSecurity
           ? "border-danger/40 bg-danger/10 text-danger hover:bg-danger/15"
-          : "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15",
+          : "border-primary/40 bg-primary/10 text-link hover:bg-primary/15",
         className,
       )}
     >

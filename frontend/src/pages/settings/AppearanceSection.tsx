@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import { useThemeStore } from "@/stores/theme-store";
 import { useTourStore } from "@/stores/tour-store";
 import { useDateTimeFormat, useDisplayPrefsStore } from "@/stores/display-prefs-store";
-import { cn } from "@/lib/utils";
 import { intlLocale } from "@/i18n/languages";
 import {
   DEFAULT_DISPLAY_PREFS,
@@ -16,7 +15,14 @@ import {
   type DisplayPrefs,
 } from "@/lib/datetime";
 import { LanguageSelect } from "@/components/LanguageSelect";
-import { SectionPanel, FieldGroup, inputClass, secondaryBtnClass } from "./primitives";
+import {
+  SectionPanel,
+  FieldGroup,
+  SettingRow,
+  choiceClass,
+  inputClass,
+  secondaryBtnClass,
+} from "./primitives";
 
 interface AppearanceSectionProps {
   headingRef: React.Ref<HTMLHeadingElement>;
@@ -45,8 +51,14 @@ export function AppearanceSection({ headingRef }: AppearanceSectionProps) {
       title={t("settings.appearance")}
       description={t("settings.sections.appearanceDescription")}
     >
-      <FieldGroup title={t("settings.appearance")} description={t("settings.sections.appearanceThemeHint")}>
-        <div role="radiogroup" aria-label={t("settings.appearance")} className="flex flex-wrap gap-2">
+      <FieldGroup className="space-y-6">
+        <SettingRow
+          wide
+          labelId="theme-label"
+          label={t("settings.theme")}
+          hint={t("settings.sections.appearanceThemeHint")}
+        >
+          <div role="radiogroup" aria-labelledby="theme-label" className="flex flex-wrap gap-2">
           {themeOptions.map((opt) => (
             <button
               key={opt.value}
@@ -54,31 +66,32 @@ export function AppearanceSection({ headingRef }: AppearanceSectionProps) {
               role="radio"
               aria-checked={theme === opt.value}
               onClick={() => setTheme(opt.value)}
-              className={cn(
-                "inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium transition-colors min-h-[--control-min] md:min-h-9",
-                theme === opt.value ? "border-primary bg-primary/10 text-foreground" : "border-border hover:bg-muted",
-              )}
+              className={choiceClass(theme === opt.value)}
             >
               <opt.icon className="h-4 w-4" aria-hidden="true" />
               {opt.label}
             </button>
           ))}
-        </div>
-      </FieldGroup>
+          </div>
+        </SettingRow>
 
-      <FieldGroup title={t("settings.language")} description={t("settings.sections.appearanceLanguageHint")}>
-        {/* Language switcher — data-tour anchor preserved byte-identical. */}
-        <div className="flex items-center justify-between gap-3" data-tour="language-select">
-          <span className="text-sm font-medium text-foreground">{t("settings.language")}</span>
-          <LanguageSelect className={cn(inputClass, "max-w-[14rem]")} />
+        {/* The guided tour points at this element by its data-tour name. */}
+        <div data-tour="language-select">
+          <SettingRow
+            wide
+            label={t("settings.language")}
+            hint={t("settings.sections.appearanceLanguageHint")}
+          >
+            <LanguageSelect className={inputClass} />
+          </SettingRow>
         </div>
       </FieldGroup>
 
       <DateTimeGroup />
 
-      <FieldGroup title={t("tour.replay")} description={t("settings.sections.appearanceTourHint")}>
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-sm font-medium text-foreground">{t("tour.replay")}</span>
+      <FieldGroup>
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+          <p className="text-sm text-muted-foreground">{t("settings.sections.appearanceTourHint")}</p>
           <button type="button" onClick={startTour} className={secondaryBtnClass}>
             {t("tour.replay")}
           </button>
@@ -122,35 +135,29 @@ function DateTimeGroup() {
     });
   }
 
-  const rowClass = "flex items-center justify-between gap-3";
-  const labelClass = "text-sm font-medium text-foreground";
-  const selectClass = cn(inputClass, "max-w-[14rem]");
-
   return (
     <FieldGroup title={t("settings.datetime.title")} description={t("settings.datetime.hint")}>
-      <div className="space-y-3">
-        <div className={rowClass}>
-          <label htmlFor="datetime-zone" className={labelClass}>{t("settings.datetime.timeZone")}</label>
+      <div className="space-y-4">
+        <SettingRow wide htmlFor="datetime-zone" label={t("settings.datetime.timeZone")}>
           <select
             id="datetime-zone"
             value={prefs.timeZone}
             onChange={(e) => update({ timeZone: e.target.value })}
-            className={selectClass}
+            className={inputClass}
           >
             <option value="browser">{t("settings.datetime.timeZoneBrowser", { zone: browserZone })}</option>
             {zones.map((z) => (
               <option key={z} value={z}>{z}</option>
             ))}
           </select>
-        </div>
+        </SettingRow>
 
-        <div className={rowClass}>
-          <label htmlFor="datetime-clock" className={labelClass}>{t("settings.datetime.clock")}</label>
+        <SettingRow wide htmlFor="datetime-clock" label={t("settings.datetime.clock")}>
           <select
             id="datetime-clock"
             value={prefs.timeFormat}
             onChange={(e) => update({ timeFormat: e.target.value as DisplayPrefs["timeFormat"] })}
-            className={selectClass}
+            className={inputClass}
           >
             <option value="auto">{t("settings.datetime.clockAuto")}</option>
             <option value="24h">
@@ -160,29 +167,27 @@ function DateTimeGroup() {
               {t("settings.datetime.clock12", { example: formatTime(now, example({ timeFormat: "12h" }), minuteOnly) })}
             </option>
           </select>
-        </div>
+        </SettingRow>
 
-        <div className={rowClass}>
-          <label htmlFor="datetime-seconds" className={labelClass}>{t("settings.datetime.seconds")}</label>
+        <SettingRow wide htmlFor="datetime-seconds" label={t("settings.datetime.seconds")}>
           <select
             id="datetime-seconds"
             value={prefs.seconds}
             onChange={(e) => update({ seconds: e.target.value as DisplayPrefs["seconds"] })}
-            className={selectClass}
+            className={inputClass}
           >
             <option value="auto">{t("settings.datetime.secondsAuto")}</option>
             <option value="show">{t("settings.datetime.secondsShow")}</option>
             <option value="hide">{t("settings.datetime.secondsHide")}</option>
           </select>
-        </div>
+        </SettingRow>
 
-        <div className={rowClass}>
-          <label htmlFor="datetime-date" className={labelClass}>{t("settings.datetime.dateFormat")}</label>
+        <SettingRow wide htmlFor="datetime-date" label={t("settings.datetime.dateFormat")}>
           <select
             id="datetime-date"
             value={prefs.dateFormat}
             onChange={(e) => update({ dateFormat: e.target.value as DisplayPrefs["dateFormat"] })}
-            className={selectClass}
+            className={inputClass}
           >
             <option value="language">
               {t("settings.datetime.dateLanguage", { example: formatDate(now, example({ dateFormat: "language" })) })}
@@ -191,10 +196,10 @@ function DateTimeGroup() {
               {t("settings.datetime.dateIso", { example: formatDate(now, example({ dateFormat: "iso" })) })}
             </option>
           </select>
-        </div>
+        </SettingRow>
       </div>
 
-      <p className="mt-4 text-xs text-muted-foreground tabular-nums">
+      <p className="mt-4 text-sm text-muted-foreground tabular-nums">
         {t("settings.datetime.preview", { value: `${formatDateTime(now, { seconds: true })} (${timeZone})` })}
       </p>
     </FieldGroup>

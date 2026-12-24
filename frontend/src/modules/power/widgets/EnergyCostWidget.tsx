@@ -4,8 +4,9 @@ import { Settings, Zap, Download } from "lucide-react";
 import { useServerStore } from "@/stores/server-store";
 import { useCurrencyStore } from "@/stores/currency-store";
 import { useRangeStore } from "@/stores/range-store";
+import { HEADER_ICON_BUTTON } from "@/lib/utils";
 import { formatCurrency } from "@/lib/currency";
-import { usePowerStats, EnergyKwhChart, formatKwh } from "@/modules/power/powerShared";
+import { usePowerStats, useKwhSeries, EnergyKwhChart, formatKwh } from "@/modules/power/powerShared";
 import { exportSensorCsv } from "@/modules/power/exportCsv";
 
 interface Props {
@@ -31,9 +32,9 @@ export function EnergyCostHeaderActions({ serverId }: { serverId: string }) {
       disabled={!sensorName}
       aria-label={t("widget.exportCsv")}
       title={t("widget.exportCsv")}
-      className="rounded-md p-1 text-muted-foreground min-h-9 md:min-h-7 hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+      className={HEADER_ICON_BUTTON}
     >
-      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+      <Download className="h-4 w-4" aria-hidden="true" />
     </button>
   );
 }
@@ -53,6 +54,7 @@ export function EnergyCostWidget({ serverId, w, h }: Props) {
   const currency = useCurrencyStore((s) => s.currency);
   const range = useRangeStore((s) => s.range);
   const stats = usePowerStats(serverId);
+  const energy = useKwhSeries(serverId);
   const navigate = useNavigate();
 
   // Decision O — null-server guard (prevents /settings#server-undefined-cost).
@@ -60,14 +62,15 @@ export function EnergyCostWidget({ serverId, w, h }: Props) {
 
   // range-store values are "live" | "1h" | "24h" | "7d" — map to the pre-existing
   // power.rangeLabel* keys (Plan 01 Task 0 catalogs). No new i18n keys.
-  const rangeLabel = (
+  const rangeLabel =
     range === "live" ? t("power.rangeLabelLive") :
     range === "1h"   ? t("power.rangeLabelHour") :
     range === "24h"  ? t("power.rangeLabelDay")  :
-    range === "7d"   ? t("power.rangeLabelWeek") : ""
-  ).toUpperCase();
+    range === "7d"   ? t("power.rangeLabelWeek") : "";
 
-  const kwh = stats.totalWh / 1000;
+  // Live counts from when the page was opened; the other ranges add up the recorded history, so
+  // the figure always covers the period named next to it.
+  const kwh = range === "live" ? stats.totalWh / 1000 : (energy.series[energy.series.length - 1]?.kwh ?? 0);
   const cost = server.cost_per_kwh != null ? kwh * server.cost_per_kwh : null;
   const isChartSize = w >= 3 || h >= 3;
 
@@ -90,7 +93,7 @@ export function EnergyCostWidget({ serverId, w, h }: Props) {
         </div>
         {isChartSize && (
           <div className="min-h-0 flex-1 px-2 pb-2">
-            <EnergyKwhChart serverId={serverId} />
+            <EnergyKwhChart {...energy} />
           </div>
         )}
       </div>
@@ -103,8 +106,8 @@ export function EnergyCostWidget({ serverId, w, h }: Props) {
         <span className="font-mono text-3xl font-bold tabular-nums text-foreground">
           {formatCurrency(cost, currency, locale)}
         </span>
-        <span className="text-xs uppercase tracking-wider text-muted-foreground">{rangeLabel}</span>
-        <span className="text-sm tabular-nums text-muted-foreground">{formatKwh(stats.totalWh)}</span>
+        <span className="text-sm text-muted-foreground">{rangeLabel}</span>
+        <span className="text-sm tabular-nums text-muted-foreground">{formatKwh(kwh * 1000)}</span>
       </div>
     );
   }
@@ -115,12 +118,12 @@ export function EnergyCostWidget({ serverId, w, h }: Props) {
         <span className="font-mono text-2xl font-bold tabular-nums text-foreground">
           {formatCurrency(cost, currency, locale)}
         </span>
-        <span className="text-xs text-muted-foreground">
-          {rangeLabel} · {formatKwh(stats.totalWh)}
+        <span className="text-sm text-muted-foreground">
+          {rangeLabel} · {formatKwh(kwh * 1000)}
         </span>
       </div>
       <div className="min-h-0 flex-1 px-2 pb-2">
-        <EnergyKwhChart serverId={serverId} />
+        <EnergyKwhChart {...energy} />
       </div>
     </div>
   );

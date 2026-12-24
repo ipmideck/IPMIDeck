@@ -50,16 +50,16 @@ export function SourceSensorPicker({
     <div>
       <fieldset aria-labelledby={`${baseId}-label`}>
         <div className="mb-1 flex items-center justify-between gap-2">
-          <span id={`${baseId}-label`} className="text-xs font-medium text-muted-foreground">
+          <span id={`${baseId}-label`} className="text-sm font-medium">
             {t("fanpilot.sourceSensors")}
           </span>
           {/* Hidden when offline so it never contradicts the curve editor, which drops its
               live indicator too. */}
           {online && combinedTemp !== null && (
-            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-semibold text-foreground">
+            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs font-semibold text-foreground">
               {/* Live value driving the curve — cyan cooling cue plus a non-color
                   thermometer companion. */}
-              <Thermometer className="h-3 w-3 text-[var(--color-cyan-ink)]" aria-hidden />
+              <Thermometer className="h-3.5 w-3.5 text-cyan-ink" aria-hidden />
               {multi && (
                 <span className="font-sans font-medium text-muted-foreground">{modeLabel}</span>
               )}
@@ -69,7 +69,7 @@ export function SourceSensorPicker({
         </div>
 
         {rows.length === 0 ? (
-          <p className="rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-muted-foreground">
+          <p className="rounded-md border border-input bg-background px-3 py-2 text-sm text-muted-foreground">
             {t("fanpilot.noTempSensors")}
           </p>
         ) : (
@@ -81,37 +81,37 @@ export function SourceSensorPicker({
               const value = readings[name]?.value;
               const id = `${baseId}-s${i}`;
               return (
-                <li
-                  key={name}
-                  className={cn(
-                    "flex items-center gap-2 px-2.5 py-1 text-xs",
-                    disabled && "opacity-50"
-                  )}
-                >
-                  <input
-                    id={id}
-                    type="checkbox"
-                    checked={checked}
-                    disabled={disabled}
-                    onChange={() => onChange({ sensors: toggleSensor(selected, name), mode })}
-                    className="h-3.5 w-3.5 shrink-0 accent-[var(--color-cyan-ink)] outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed"
-                  />
+                <li key={name}>
                   <label
-                    htmlFor={id}
                     className={cn(
-                      "min-w-0 flex-1 truncate",
-                      disabled ? "cursor-not-allowed" : "cursor-pointer",
-                      !onServer && "text-muted-foreground"
+                      "flex min-h-(--control-min) items-center gap-2 px-3 py-1 text-sm md:min-h-0",
+                      disabled ? "cursor-not-allowed" : "cursor-pointer hover:bg-muted"
                     )}
-                    title={name}
                   >
-                    {onServer ? name : t("fanpilot.notOnThisServer", { name })}
-                  </label>
-                  {online && onServer && value != null && (
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {value}°C
+                    <input
+                      type="checkbox"
+                      aria-labelledby={id}
+                      checked={checked}
+                      disabled={disabled}
+                      onChange={() => onChange({ sensors: toggleSensor(selected, name), mode })}
+                      className="h-4 w-4 shrink-0 accent-[var(--color-cyan-ink)] disabled:cursor-not-allowed"
+                    />
+                    <span
+                      id={id}
+                      className={cn(
+                        "min-w-0 flex-1 truncate",
+                        (!onServer || (disabled && !checked)) && "text-muted-foreground"
+                      )}
+                      title={name}
+                    >
+                      {onServer ? name : t("fanpilot.notOnThisServer", { name })}
                     </span>
-                  )}
+                    {online && onServer && value != null && (
+                      <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+                        {value}°C
+                      </span>
+                    )}
+                  </label>
                 </li>
               );
             })}
@@ -121,7 +121,7 @@ export function SourceSensorPicker({
 
       {multi && (
         <fieldset className="mt-2">
-          <legend className="mb-1 text-[11px] font-medium text-muted-foreground">
+          <legend className="mb-1 text-xs font-medium text-muted-foreground">
             {t("fanpilot.sensorMode")}
           </legend>
           <div className="grid grid-cols-2 gap-0.5 rounded-md border border-input bg-background p-0.5">
@@ -129,7 +129,7 @@ export function SourceSensorPicker({
               <label
                 key={m.mode}
                 className={cn(
-                  "cursor-pointer rounded px-2 py-1 text-center text-xs text-muted-foreground transition-colors",
+                  "flex min-h-(--control-min) cursor-pointer items-center justify-center rounded px-2 text-center text-sm text-muted-foreground transition-colors md:min-h-7",
                   "has-[:checked]:bg-muted has-[:checked]:font-medium has-[:checked]:text-foreground",
                   "has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring hover:text-foreground"
                 )}
@@ -149,7 +149,7 @@ export function SourceSensorPicker({
         </fieldset>
       )}
 
-      <p className="mt-0.5 text-[10px] text-muted-foreground">
+      <p className="mt-1 text-xs text-muted-foreground">
         {t("fanpilot.sourceSensorsHint", { max: MAX_SOURCE_SENSORS })}
       </p>
     </div>

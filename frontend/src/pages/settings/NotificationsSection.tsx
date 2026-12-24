@@ -1,10 +1,10 @@
 import { useTranslation } from "react-i18next";
-import { Bell, CheckCircle2, XCircle, Clock, MinusCircle } from "lucide-react";
+import { CheckCircle2, XCircle, Clock, MinusCircle } from "lucide-react";
 import { toast } from "sonner";
 import { useAlertingStore } from "@/stores/alerting-store";
 import { cn } from "@/lib/utils";
-import { useSettings } from "./SettingsContext";
-import { SectionPanel, FieldGroup } from "./primitives";
+import { Switch } from "@/components/common/Switch";
+import { SectionPanel, FieldGroup, SettingRow } from "./primitives";
 
 interface NotificationsSectionProps {
   headingRef: React.Ref<HTMLHeadingElement>;
@@ -25,9 +25,6 @@ export function NotificationsSection({ headingRef }: NotificationsSectionProps) 
   const permission = useAlertingStore((s) => s.permission);
   const enableAlerting = useAlertingStore((s) => s.enable);
   const disableAlerting = useAlertingStore((s) => s.disable);
-  // online not needed for the local permission gesture; the toggle itself is
-  // a browser-permission flow, not a backend mutation (it persists best-effort).
-  useSettings();
 
   const permissionMeta = {
     granted: { icon: CheckCircle2, cls: "text-success", text: t("settings.alerting.permissionGranted") },
@@ -41,20 +38,18 @@ export function NotificationsSection({ headingRef }: NotificationsSectionProps) 
     <SectionPanel
       ref={headingRef}
       headingId="settings-panel-heading"
-      title={t("settings.alerting.title")}
+      title={t("settings.sections.notifications")}
       description={t("settings.sections.notificationsDescription")}
     >
-      <FieldGroup title={t("settings.alerting.title")} action={<Bell className="h-4 w-4 text-muted-foreground" aria-hidden="true" />}>
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex-1">
-            <label id="alerting-notif-label" className="text-sm font-medium text-foreground">{t("settings.alerting.enableNotifications")}</label>
-            <p className="mt-1 text-xs text-muted-foreground">{t("settings.alerting.enableNotificationsHint")}</p>
-          </div>
+      <FieldGroup>
+        <SettingRow
+          labelId="alerting-notif-label"
+          label={t("settings.alerting.enableNotifications")}
+          hint={t("settings.alerting.enableNotificationsHint")}
+        >
           {/* requestPermission MUST run inside this click handler (store.enable()). */}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={notificationsEnabled}
+          <Switch
+            checked={notificationsEnabled}
             aria-labelledby="alerting-notif-label"
             onClick={async () => {
               if (notificationsEnabled) {
@@ -65,21 +60,15 @@ export function NotificationsSection({ headingRef }: NotificationsSectionProps) 
                 else if (perm === "granted") toast.success(t("settings.alerting.permissionGranted"));
               }
             }}
-            className={cn(
-              "relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors min-h-[--control-min] min-w-[--control-min] md:min-h-6 md:min-w-11",
-              notificationsEnabled ? "bg-success" : "bg-muted",
-            )}
-          >
-            <span className={cn("pointer-events-none inline-block h-5 w-5 transform rounded-full bg-background shadow ring-0 transition", notificationsEnabled ? "translate-x-5" : "translate-x-0")} />
-          </button>
-        </div>
+          />
+        </SettingRow>
 
-        <p className={cn("mt-3 inline-flex items-center gap-1.5 text-xs", permissionMeta.cls)}>
-          <PermIcon className="h-3.5 w-3.5" aria-hidden="true" />
+        <p className={cn("mt-3 flex items-center gap-1.5 text-sm", permissionMeta.cls)}>
+          <PermIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
           {permissionMeta.text}
         </p>
 
-        <p className="mt-2 text-xs text-muted-foreground">{t("settings.alerting.severityFilter")}</p>
+        <p className="mt-4 max-w-[65ch] text-sm text-muted-foreground">{t("settings.alerting.severityFilter")}</p>
       </FieldGroup>
     </SectionPanel>
   );

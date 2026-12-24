@@ -1,7 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 
 /**
- * The 7 settings sections (D-13 brief §5). Order is the rail order; `servers`
+ * The 8 settings sections (D-13 brief §5). Order is the rail order; `servers`
  * is the default landing section (co-locates the tariff deep-link).
  */
 export type SettingsSectionId =
@@ -11,6 +11,7 @@ export type SettingsSectionId =
   | "energy"
   | "appearance"
   | "system"
+  | "catalog"
   | "about";
 
 export const SECTION_IDS: SettingsSectionId[] = [
@@ -20,6 +21,7 @@ export const SECTION_IDS: SettingsSectionId[] = [
   "energy",
   "appearance",
   "system",
+  "catalog",
   "about",
 ];
 

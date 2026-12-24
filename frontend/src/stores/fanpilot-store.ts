@@ -1,22 +1,23 @@
 import { create } from "zustand";
+import type { GroupSpeed } from "@/modules/fanpilot/fanGroups";
 
 /**
  * Live FanPilot status per server, fed by the backend `fanpilot_status`
  * WebSocket broadcast (and its snapshot replay on connect) instead of
  * per-widget REST polling (04-W4-01).
  *
- * The backend broadcast (backend/core/websocket.py broadcast_fanpilot_status)
- * is only emitted while FanPilot is actively driving a server's fans, so a
- * received broadcast implies `enabled = true`. useWebSocket.ts normalizes the
- * raw wire payload into this widget-facing shape (Decision Q — the widget reads
- * `enabled` + `profile.name`; the store deliberately avoids the raw wire key
- * names so it mirrors the REST status contract the widget already understood).
+ * The backend sends it when FanPilot sets a speed and whenever a server leaves
+ * FanPilot (switch to manual or auto, fail-safe). useWebSocket.ts normalizes the
+ * raw wire payload into this widget-facing shape, which mirrors the REST status.
  */
 export interface FanpilotStatus {
   enabled: boolean;
   profile: { name: string } | null;
-  mode: string; // "auto" | "manual" | "fanpilot"
+  mode: string; // "auto" | "manual" | "fanpilot" | "groups"
+  /** Null when there is no single speed: the BMC sets it, or each group has its own. */
   speedPct: number | null;
+  /** What each fan group is doing; empty outside the groups mode. */
+  groups: GroupSpeed[];
 }
 
 interface FanpilotStore {

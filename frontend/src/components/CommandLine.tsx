@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy } from "lucide-react";
+import { copyText } from "@/lib/clipboard";
 
 /**
  * A command to run on the machine hosting IPMIDeck, selectable and with a copy button. The copy
- * can fail (the clipboard needs a secure context, and a LAN address over plain http is not one),
- * so the text itself stays selectable in one click.
+ * can still be refused by the browser, so the text itself stays selectable in one click.
  */
 export function CommandLine({ command }: { command: string }) {
   const { t } = useTranslation();
@@ -18,12 +18,7 @@ export function CommandLine({ command }: { command: string }) {
   }, [copied]);
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopied(true);
-    } catch {
-      // Clipboard denied (plain http on a LAN address): the command stays selectable.
-    }
+    if (await copyText(command)) setCopied(true);
   };
 
   return (

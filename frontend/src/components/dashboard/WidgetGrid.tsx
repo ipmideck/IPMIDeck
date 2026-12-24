@@ -6,12 +6,13 @@ import { useLayoutStore, type WidgetLayout } from "@/stores/layout-store";
 import { useServerStore, type Server } from "@/stores/server-store";
 import { useModuleStore } from "@/stores/module-store";
 import { useEditModeStore } from "@/stores/edit-mode-store";
-import { useWidgetRender, getWidgetTitle } from "@/modules/registry";
+import { ALL_SERVERS_WIDGET_IDS, useWidgetRender, getWidgetTitle } from "@/modules/registry";
 import { ErrorBoundary, WidgetErrorFallback } from "@/components/ErrorBoundary";
+import { AnchoredMenu } from "@/components/common/AnchoredMenu";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { X, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
 import { put } from "@/api/client";
-import { cn } from "@/lib/utils";
+import { cn, HEADER_ICON_BUTTON } from "@/lib/utils";
 
 export function WidgetGrid() {
   const { t } = useTranslation();
@@ -20,7 +21,6 @@ export function WidgetGrid() {
   const servers = useServerStore((s) => s.servers);
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1000);
-  const [openTagId, setOpenTagId] = useState<string | null>(null);
   const showIdentity = servers.length > 1;
   const editMode = useEditModeStore((s) => s.editMode);
   const setEditMode = useEditModeStore((s) => s.setEditMode);
@@ -106,14 +106,16 @@ export function WidgetGrid() {
   }));
 
   // Narrow-screen layout: a predictable single-column stack in reading order (top-to-bottom,
-  // then left-to-right), heights preserved. Avoids react-grid-layout's auto-generated reflow,
+  // then left-to-right). Avoids react-grid-layout's auto-generated reflow,
   // which left gaps/overlaps ("sminchiato"). View-only — never persisted (see handleLayoutChange).
   let stackY = 0;
   const stackedLayout = [...layout]
     .sort((a, b) => a.y - b.y || a.x - b.x)
     .map((item) => {
-      const l = { i: item.i, x: 0, y: stackY, w: 1, h: item.h, minW: 1, minH: 1 };
-      stackY += item.h;
+      // One row more for the power controls: their buttons are finger-sized on a phone.
+      const h = item.widget_id === "power-controls" ? item.h + 1 : item.h;
+      const l = { i: item.i, x: 0, y: stackY, w: 1, h, minW: 1, minH: 1 };
+      stackY += h;
       return l;
     });
 
@@ -141,12 +143,12 @@ export function WidgetGrid() {
                 item={item}
                 contextServerId={contextServerId}
                 servers={servers}
-                accentServer={showIdentity ? widgetServer : undefined}
+                accentServer={
+                  showIdentity && !ALL_SERVERS_WIDGET_IDS.has(item.widget_id) ? widgetServer : undefined
+                }
                 editMode={editMode}
                 isMobile={isMobile}
                 onLongPress={() => setEditMode(true)}
-                openTagId={openTagId}
-                setOpenTagId={setOpenTagId}
                 onRemove={handleRemove}
                 onConfigChange={handleConfigChange}
                 onSwitchServer={handleSwitchServer}
@@ -172,8 +174,6 @@ function WidgetCard({
   editMode,
   isMobile,
   onLongPress,
-  openTagId,
-  setOpenTagId,
   onRemove,
   onConfigChange,
   onSwitchServer,
@@ -185,8 +185,6 @@ function WidgetCard({
   editMode: boolean;
   isMobile: boolean;
   onLongPress: () => void;
-  openTagId: string | null;
-  setOpenTagId: (id: string | null) => void;
   onRemove: (id: string) => void;
   onConfigChange: (id: string, config: Record<string, unknown>) => void;
   onSwitchServer: (itemId: string, serverId: string) => void;
@@ -197,7 +195,10 @@ function WidgetCard({
     contextServerId,
     (config) => onConfigChange(item.i, config)
   );
-  const accent = !!accentServer;
+  const title = getWidgetTitle(item, t);
+  const [serverMenuOpen, setServerMenuOpen] = useState(false);
+  const serverButtonRef = useRef<HTMLButtonElement>(null);
+  const closeServerMenu = useCallback(() => setServerMenuOpen(false), []);
 
   // Long-press (600ms) to enter edit mode — mobile only, when not already editing.
   // Attached to the card wrapper, NOT the drag handle (the handle owns its own touch
@@ -222,11 +223,15 @@ function WidgetCard({
         // sits above the page canvas (--color-background); a real shadow + the tinted
         // header band below give the elevation the eye needs to read each tile as a
         // distinct layer from ~2m, instead of separation riding on a 1px hairline.
-        "group relative h-full rounded-lg shadow-md overflow-hidden border transition-shadow hover:shadow-lg",
-        editMode ? "border-dashed border-primary/50 bg-card/95" : "border-border bg-card",
-        accent && "border-l-[3px]"
+        "group @container relative h-full rounded-lg shadow-md overflow-hidden border transition-shadow hover:shadow-lg",
+        editMode ? "border-dashed border-primary/50 bg-card/95" : "border-border bg-card"
       )}
-      style={accent && accentServer ? { borderLeftColor: accentServer.color } : undefined}
+      // The whole outline takes a tint of the server's colour, to tell mixed dashboards apart.
+      style={
+        accentServer && !editMode
+          ? { borderColor: `color-mix(in srgb, ${accentServer.color} 45%, var(--color-border))` }
+          : undefined
+      }
       onTouchStart={onTouchStart}
       onTouchMove={clearTouchTimer}
       onTouchEnd={clearTouchTimer}
@@ -237,19 +242,20 @@ function WidgetCard({
           // D-06: a faintly tinted header band (--color-muted = blueprint surface-2)
           // reads as a third layer above the card body, so the title row is a real
           // header instead of dissolving into the tile.
-          "widget-drag-handle flex h-[33px] items-center justify-between border-b border-border bg-muted/40 px-3",
+          "widget-drag-handle flex h-9 items-center justify-between gap-2 border-b border-border bg-muted/40 pl-3 pr-1.5",
           editMode ? "cursor-grab active:cursor-grabbing" : "cursor-default"
         )}
         // touch-action: none ONLY on the handle, ONLY in edit mode (RESEARCH Pitfall 6).
         // Outside edit mode the user must be able to scroll the page past the header.
         style={editMode ? { touchAction: "none" } : undefined}
       >
-        {/* D-06: brighter, slightly larger title in uppercase tracking so widget
-            identity is scannable at a glance — was text-[11px] muted (too quiet). */}
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-foreground/80 select-none">
-          {getWidgetTitle(item, t)}
+        <span
+          title={title}
+          className="min-w-0 truncate text-xs font-semibold text-foreground/90 select-none"
+        >
+          {title}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           {headerActions && (
             <span
               onMouseDown={(e) => e.stopPropagation()}
@@ -258,60 +264,72 @@ function WidgetCard({
               {headerActions}
             </span>
           )}
-          {accent && accentServer && (
-            <div className="relative">
+          {accentServer && (
+            <>
               <button
-                aria-label={t("widget.switchServer")}
+                ref={serverButtonRef}
+                type="button"
+                aria-label={`${t("widget.switchServer")}: ${accentServer.name}`}
+                title={accentServer.name}
+                aria-haspopup="true"
+                aria-expanded={serverMenuOpen}
                 onMouseDown={(e) => e.stopPropagation()}
-                onClick={() => setOpenTagId(openTagId === item.i ? null : item.i)}
-                className="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground"
+                onClick={() => setServerMenuOpen((o) => !o)}
+                className={HEADER_ICON_BUTTON}
               >
                 <span
-                  className="h-2 w-2 rounded-full"
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
                   style={{ background: accentServer.color }}
                 />
-                {accentServer.name}
-                <ChevronDown className="h-3 w-3 text-muted-foreground" />
+                {/* On a narrow card the dot stands for the server and leaves room for the title. */}
+                <span className="hidden max-w-32 truncate @[17rem]:inline">{accentServer.name}</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
               </button>
-              {openTagId === item.i && (
-                <div
-                  onMouseDown={(e) => e.stopPropagation()}
-                  className="absolute right-0 top-full z-50 mt-1 min-w-40 rounded-lg border border-border bg-popover text-popover-foreground shadow-lg"
-                >
-                  <div className="max-h-60 overflow-y-auto py-1">
+              {serverMenuOpen && (
+                <AnchoredMenu anchorRef={serverButtonRef} onClose={closeServerMenu} minWidth={200}>
+                  <div className="min-h-0 overflow-y-auto py-1">
                     {servers.map((s) => (
                       <button
                         key={s.id}
-                        onMouseDown={(e) => e.stopPropagation()}
+                        type="button"
+                        aria-current={s.id === accentServer.id}
                         onClick={() => {
                           onSwitchServer(item.i, s.id);
-                          setOpenTagId(null);
+                          closeServerMenu();
                         }}
-                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-muted text-left"
+                        className={cn(
+                          "flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted",
+                          s.id === accentServer.id && "font-medium"
+                        )}
                       >
                         <span
-                          className="h-2 w-2 shrink-0 rounded-full"
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
                           style={{ background: s.color }}
                         />
-                        <span className="truncate">{s.name}</span>
+                        <span className="min-w-0 flex-1 truncate">{s.name}</span>
+                        {s.id === accentServer.id && <Check className="h-4 w-4 shrink-0" />}
                       </button>
                     ))}
                   </div>
-                </div>
+                </AnchoredMenu>
               )}
-            </div>
+            </>
           )}
           {editMode && (
             <button
+              type="button"
+              aria-label={t("widget.removeWidget", { name: title })}
+              title={t("widget.removeWidget", { name: title })}
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={() => onRemove(item.i)}
-              className="rounded p-0.5 hover:bg-muted"
+              className={cn(HEADER_ICON_BUTTON, "hover:text-danger")}
             >
-              <X className="h-3 w-3 text-muted-foreground" />
+              <X className="h-4 w-4" />
             </button>
           )}
         </div>
       </div>
-      <div className="p-3" style={{ height: "calc(100% - 33px)" }}>
+      <div className="p-3" style={{ height: "calc(100% - 2.25rem)" }}>
         <ErrorBoundary renderFallback={(err) => <WidgetErrorFallback error={err} />}>
           {body}
         </ErrorBoundary>

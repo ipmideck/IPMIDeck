@@ -7,8 +7,12 @@ import { useServerStore } from "@/stores/server-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { LanguageSelect } from "@/components/LanguageSelect";
 import { IpmitoolBanner } from "@/components/IpmitoolBanner";
+import { accepted, refusalText } from "@/lib/refusal";
 import { cn } from "@/lib/utils";
 import { VENDORS, TIER_LABEL_KEY } from "@/lib/vendors";
+import { ModelFields } from "@/modules/rack/ModelFields";
+import type { ModelPick } from "@/modules/rack/models";
+import { useRackModelsStore } from "@/stores/rack-models-store";
 import {
   ServerCog,
   User,
@@ -45,6 +49,9 @@ export default function SetupPage() {
   const setServers = useServerStore((s) => s.setServers);
   const setContextServer = useServerStore((s) => s.setContextServer);
   const [step, setStep] = useState(0);
+  // Once the account exists (created here, or before a page reload) the wizard skips its step:
+  // the server would refuse a second one, and credentials typed there would not be the real ones.
+  const hasUser = useAuthStore((s) => s.hasUser);
 
   // Auth state
   const [requireLogin, setRequireLogin] = useState(true); // default "Yes" (require login) — secure-by-default per REVIEWS LOW; operator may switch to "No" (open access)
@@ -66,6 +73,7 @@ export default function SetupPage() {
   const [serverUser, setServerUser] = useState("ADMIN");
   const [serverPass, setServerPass] = useState("");
   const [serverVendor, setServerVendor] = useState("dell");
+  const [serverModel, setServerModel] = useState<ModelPick | null>(null);
   const [serverError, setServerError] = useState("");
   const [serverLoading, setServerLoading] = useState(false);
   const [testResult, setTestResult] = useState<"success" | "fail" | null>(null);
@@ -94,7 +102,8 @@ export default function SetupPage() {
           setAuthLoading(false);
           return;
         }
-        await post("/api/auth/setup", { username, password });
+        // Going on after a refusal would claim a login that was never created.
+        await accepted(post("/api/auth/setup", { username, password }));
         useAuthStore.setState({
           authEnabled: true,
           authenticated: true,
@@ -107,7 +116,7 @@ export default function SetupPage() {
         // succeeds ONLY because Plan 02.1-01 patched the backend /toggle handler to use
         // the shared _require_session_if_active helper (no session required when no user
         // exists / auth off).
-        await post("/api/auth/toggle", { enabled: false });
+        await accepted(post("/api/auth/toggle", { enabled: false }));
         useAuthStore.setState({
           authEnabled: false,
           authenticated: true, // open access: treat as authenticated for routing
@@ -136,8 +145,8 @@ export default function SetupPage() {
         }
       }
       setStep(2);
-    } catch (e: any) {
-      setAuthError(e.message || t("setup.auth.applyFailed"));
+    } catch (e) {
+      setAuthError(refusalText(e, t("setup.auth.applyFailed")));
     } finally {
       setAuthLoading(false);
     }
@@ -151,25 +160,40 @@ export default function SetupPage() {
     setServerLoading(true);
     setServerError("");
     try {
-      await post("/api/servers", {
-        name: serverName,
-        host: serverHost,
-        port: parseInt(serverPort, 10),
-        username: serverUser,
-        password: serverPass,
-        vendor: serverVendor,
-      });
-      // Reload servers
+      const { server_id } = await accepted(
+        post<{ success: boolean; server_id: string }>("/api/servers", {
+          name: serverName,
+          host: serverHost,
+          port: parseInt(serverPort, 10),
+          username: serverUser,
+          password: serverPass,
+          vendor: serverVendor,
+        }),
+      );
+      if (serverModel) {
+        await useRackModelsStore.getState().choose(server_id, serverModel)
+          .catch(() => toast.error(t("rack.drawingNotSaved")));
+      }
+      setStep(3);
+    } catch (e) {
+      setServerError(refusalText(e, t("setup.server.addFailed")));
+    } finally {
+      setServerLoading(false);
+    }
+  }
+
+  // The new server enters the app's list only here: the route guard sends /setup to the
+  // dashboard as soon as a server is known, which would skip the last step.
+  async function openDashboard() {
+    try {
       const data = await get<{ servers: any[] }>("/api/servers");
       setServers(data.servers);
       if (data.servers[0]?.id) {
         setContextServer(data.servers[0].id);
       }
-      setStep(3);
-    } catch (e: any) {
-      setServerError(e.message || t("setup.server.addFailed"));
-    } finally {
-      setServerLoading(false);
+      navigate("/");
+    } catch {
+      window.location.assign("/");
     }
   }
 
@@ -212,15 +236,15 @@ export default function SetupPage() {
       {/* Stepper — relative wrapper so the language box can sit top-right on every step (D-09/D-10) */}
       <div className="relative">
         {/* Onboarding language box: detected default (i18next), correctable, switches the wizard immediately (D-09/D-10/D-12) */}
-        <div className="absolute right-6 top-10 z-10">
+        <div className="flex justify-end px-6 pt-4 lg:absolute lg:right-6 lg:top-10 lg:z-10 lg:p-0">
           <LanguageSelect className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground" />
         </div>
-        <div className="mx-auto flex w-full max-w-2xl items-center justify-center gap-2 px-6 pt-10 pb-6">
+        <div className="mx-auto flex w-full max-w-3xl items-center justify-center gap-2 px-6 pt-6 pb-6 lg:pt-10">
           {STEPS.map((label, i) => (
           <div key={i} className="flex items-center gap-2">
             <div
               className={cn(
-                "flex h-8 w-8 items-center justify-center rounded-full text-xs font-semibold transition-colors",
+                "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold transition-colors",
                 // Completed steps use the blueprint success token (not raw emerald)
                 // and carry a check GLYPH as the non-color companion (D-04): a
                 // colorblind operator reads "done" from the \u2713, not the fill alone.
@@ -238,14 +262,14 @@ export default function SetupPage() {
             </div>
             <span
               className={cn(
-                "hidden text-xs font-medium sm:inline",
+                "hidden whitespace-nowrap text-xs font-medium md:inline",
                 i === step ? "text-foreground" : "text-muted-foreground"
               )}
             >
               {label}
             </span>
             {i < STEPS.length - 1 && (
-              <div className="mx-1 h-px w-8 bg-border sm:w-12" />
+              <div className="mx-1 h-px w-8 bg-border" />
             )}
           </div>
           ))}
@@ -263,15 +287,12 @@ export default function SetupPage() {
             <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-sm">
               <ServerCog className="h-8 w-8" aria-hidden="true" />
             </div>
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              IPMIDeck
-            </p>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight">{t("setup.welcomeTitle")}</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{t("setup.welcomeTitle")}</h1>
             <p className="mt-3 max-w-sm text-sm leading-relaxed text-muted-foreground">
               {t("setup.welcomeBody")}
             </p>
             <button
-              onClick={() => setStep(1)}
+              onClick={() => setStep(hasUser ? 2 : 1)}
               className="mt-8 inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] hover:bg-primary/90 transition-colors"
             >
               {t("setup.getStarted")}
@@ -284,7 +305,7 @@ export default function SetupPage() {
         {step === 1 && (
           <div className="flex w-full flex-col items-center text-center">
             <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-primary/20 to-primary/5 ring-1 ring-primary/20">
-              <ShieldCheck className="h-8 w-8 text-primary" />
+              <ShieldCheck className="h-8 w-8 text-link" />
             </div>
             <h1 className="text-2xl font-bold tracking-tight">{t("setup.auth.title")}</h1>
             <p className="mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
@@ -308,7 +329,7 @@ export default function SetupPage() {
                   className={cn(
                     "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors",
                     requireLogin
-                      ? "bg-primary/15 text-primary"
+                      ? "bg-primary/15 text-link"
                       : "bg-muted text-muted-foreground group-hover:text-foreground"
                   )}
                 >
@@ -350,7 +371,7 @@ export default function SetupPage() {
                   className={cn(
                     "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors",
                     !requireLogin
-                      ? "bg-primary/15 text-primary"
+                      ? "bg-primary/15 text-link"
                       : "bg-muted text-muted-foreground group-hover:text-foreground"
                   )}
                 >
@@ -379,7 +400,7 @@ export default function SetupPage() {
               {/* Credentials — revealed only when "Yes" is selected */}
               {requireLogin && (
                 <div className="space-y-3 rounded-xl border border-border/60 bg-muted/30 p-4">
-                  <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                  <p className="text-sm font-semibold">
                     {t("setup.auth.yourCredentials")}
                   </p>
                   <div className="relative">
@@ -387,6 +408,7 @@ export default function SetupPage() {
                     <input
                       type="text"
                       placeholder={t("setup.auth.usernamePlaceholder")}
+                      aria-label={t("setup.auth.usernamePlaceholder")}
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
                       autoComplete="username"
@@ -398,6 +420,7 @@ export default function SetupPage() {
                     <input
                       type="password"
                       placeholder={t("setup.auth.passwordPlaceholder")}
+                      aria-label={t("setup.auth.passwordPlaceholder")}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       autoComplete="new-password"
@@ -409,6 +432,7 @@ export default function SetupPage() {
                     <input
                       type="password"
                       placeholder={t("setup.auth.confirmPasswordPlaceholder")}
+                      aria-label={t("setup.auth.confirmPasswordPlaceholder")}
                       value={passwordConfirm}
                       onChange={(e) => setPasswordConfirm(e.target.value)}
                       autoComplete="new-password"
@@ -439,32 +463,34 @@ export default function SetupPage() {
                   here rather than on a step of its own: this step is already about how the
                   instance is exposed, and an extra screen for a single checkbox is a worse
                   trade than one more line on a screen the operator is already reading. */}
-              <div className="rounded-xl border border-border/60 bg-muted/20 p-4">
-                <div className="flex items-start gap-3">
+              <label
+                htmlFor="setup-update-checks"
+                className="flex cursor-pointer items-start gap-3 rounded-xl border border-border/60 bg-muted/20 p-4"
+              >
                   <input
                     id="setup-update-checks"
                     type="checkbox"
                     checked={allowUpdateChecks}
                     onChange={(e) => setAllowUpdateChecks(e.target.checked)}
+                    aria-labelledby="setup-update-checks-label"
                     aria-describedby="setup-update-checks-hint"
-                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--color-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                    className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[var(--color-primary)]"
                   />
-                  <div className="min-w-0">
-                    <label
-                      htmlFor="setup-update-checks"
-                      className="cursor-pointer text-sm font-medium text-foreground"
+                  <span className="min-w-0">
+                    <span
+                      id="setup-update-checks-label"
+                      className="block text-sm font-medium text-foreground"
                     >
                       {t("setup.auth.updateChecksLabel")}
-                    </label>
-                    <p
+                    </span>
+                    <span
                       id="setup-update-checks-hint"
-                      className="mt-1 text-xs leading-relaxed text-muted-foreground"
+                      className="mt-1 block text-xs leading-relaxed text-muted-foreground"
                     >
                       {t("setup.auth.updateChecksHint")}
-                    </p>
-                  </div>
-                </div>
-              </div>
+                    </span>
+                  </span>
+              </label>
 
               {/* Error: triple-encoded (D-04) — danger token + AlertCircle companion
                * + text, on a tinted callout, announced via role="alert". */}
@@ -507,19 +533,20 @@ export default function SetupPage() {
         {step === 2 && (
           <div className="flex w-full flex-col items-center text-center">
             <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10">
-              <Server className="h-8 w-8 text-primary" />
+              <Server className="h-8 w-8 text-link" />
             </div>
             <h1 className="text-xl font-bold">{t("setup.server.title")}</h1>
             <p className="mt-2 max-w-sm text-sm text-muted-foreground">
               {t("setup.server.subtitle")}
             </p>
 
-            <div className="mt-6 w-full max-w-xs space-y-3 text-left">
+            <div className="mt-6 w-full max-w-md space-y-3 text-left">
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                <label htmlFor="setup-server-name" className="mb-1 block text-xs font-medium text-muted-foreground">
                   {t("setup.server.name")}
                 </label>
                 <input
+                  id="setup-server-name"
                   type="text"
                   placeholder={t("setup.server.namePlaceholder")}
                   value={serverName}
@@ -529,22 +556,27 @@ export default function SetupPage() {
               </div>
               <div className="flex gap-2">
                 <div className="flex-1">
-                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  <label htmlFor="setup-server-host" className="mb-1 block text-xs font-medium text-muted-foreground">
                     {t("setup.server.host")}
                   </label>
                   <input
+                    id="setup-server-host"
                     type="text"
                     placeholder={t("setup.server.hostPlaceholder")}
                     value={serverHost}
                     onChange={(e) => setServerHost(e.target.value)}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     className={cn(fieldClass, "px-3 py-2")}
                   />
                 </div>
                 <div className="w-20">
-                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  <label htmlFor="setup-server-port" className="mb-1 block text-xs font-medium text-muted-foreground">
                     {t("setup.server.port")}
                   </label>
                   <input
+                    id="setup-server-port"
                     type="number"
                     value={serverPort}
                     onChange={(e) => setServerPort(e.target.value)}
@@ -553,35 +585,54 @@ export default function SetupPage() {
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                <label htmlFor="setup-server-username" className="mb-1 block text-xs font-medium text-muted-foreground">
                   {t("setup.server.username")}
                 </label>
                 <input
+                  id="setup-server-username"
                   type="text"
                   value={serverUser}
                   onChange={(e) => setServerUser(e.target.value)}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   className={cn(fieldClass, "px-3 py-2")}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                <label htmlFor="setup-server-password" className="mb-1 block text-xs font-medium text-muted-foreground">
                   {t("setup.server.password")}
                 </label>
                 <input
+                  id="setup-server-password"
                   type="password"
                   value={serverPass}
                   onChange={(e) => setServerPass(e.target.value)}
-                  autoComplete="off"
+                  autoComplete="new-password"
                   className={cn(fieldClass, "px-3 py-2")}
                 />
               </div>
+              <ModelFields
+                pick={serverModel}
+                onPick={(pick, vendor = serverVendor) => {
+                  setServerModel(pick);
+                  setServerVendor(vendor);
+                }}
+                inputClass={cn(fieldClass, "px-3 py-2")}
+                labelClass="mb-1 block text-xs font-medium text-muted-foreground"
+              >
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                <label htmlFor="setup-server-vendor" className="mb-1 block text-xs font-medium text-muted-foreground">
                   {t("setup.server.vendor")}
                 </label>
                 <select
+                  id="setup-server-vendor"
                   value={serverVendor}
-                  onChange={(e) => setServerVendor(e.target.value)}
+                  onChange={(e) => {
+                    setServerVendor(e.target.value);
+                    // A server that has a drawing is of its own maker.
+                    if (typeof serverModel === "string") setServerModel(null);
+                  }}
                   className={cn(fieldClass, "px-3 py-2")}
                 >
                   {VENDORS.map((v) => (
@@ -591,6 +642,21 @@ export default function SetupPage() {
                   ))}
                 </select>
               </div>
+              </ModelFields>
+
+              <button
+                type="button"
+                onClick={handleTestConnection}
+                disabled={testLoading}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium min-h-[var(--control-min)] hover:bg-muted transition-colors disabled:opacity-50"
+              >
+                {testLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <PlugZap className="h-4 w-4" aria-hidden="true" />
+                )}
+                {t("common.testConnection")}
+              </button>
 
               {/* All three states triple-encoded (D-04): semantic token + lucide
                * icon companion + text, announced via role="alert"/"status". */}
@@ -617,30 +683,18 @@ export default function SetupPage() {
 
             {/* Each spinner takes the place of an icon of the same size, so a button never
                 grows while it waits and the row never re-wraps under the pointer. */}
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-6 flex w-full max-w-md items-center gap-3">
               <button
-                onClick={() => setStep(1)}
+                onClick={() => setStep(hasUser ? 0 : 1)}
                 className="inline-flex items-center gap-1 rounded-lg border border-border px-4 py-2 text-sm font-medium text-muted-foreground min-h-[var(--control-min)] hover:text-foreground transition-colors"
               >
                 <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 {t("common.back")}
               </button>
               <button
-                onClick={handleTestConnection}
-                disabled={testLoading}
-                className="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium text-muted-foreground min-h-[var(--control-min)] hover:text-foreground transition-colors disabled:opacity-50"
-              >
-                {testLoading ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : (
-                  <PlugZap className="h-4 w-4" aria-hidden="true" />
-                )}
-                {t("common.testConnection")}
-              </button>
-              <button
                 onClick={handleAddServer}
                 disabled={serverLoading}
-                className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] hover:bg-primary/90 transition-colors disabled:opacity-50"
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-primary px-5 py-2 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] hover:bg-primary/90 transition-colors disabled:opacity-50"
               >
                 {t("setup.server.addServer")}
                 {serverLoading ? (
@@ -666,7 +720,7 @@ export default function SetupPage() {
               {t("setup.done.body")}
             </p>
             <button
-              onClick={() => navigate("/")}
+              onClick={() => void openDashboard()}
               className="mt-8 inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] hover:bg-primary/90 transition-colors"
             >
               {t("setup.done.goToDashboard")}

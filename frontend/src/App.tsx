@@ -27,6 +27,7 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { get, setUnauthorizedHandler } from "@/api/client";
 
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
+const ServersPage = lazy(() => import("@/pages/ServersPage"));
 const FanPilotPage = lazy(() => import("@/pages/FanPilotPage"));
 const SELPage = lazy(() => import("@/pages/SELPage"));
 const FRUPage = lazy(() => import("@/pages/FRUPage"));
@@ -160,6 +161,7 @@ function AppShell() {
                   <Suspense fallback={<Loading />}>
                     <Routes>
                       <Route path="/" element={<Dashboard />} />
+                      <Route path="/servers" element={<ServersPage />} />
                       <Route path="/fanpilot" element={<FanPilotPage />} />
                       <Route path="/sel" element={<SELPage />} />
                       <Route path="/fru" element={<FRUPage />} />
@@ -185,9 +187,12 @@ function AppShell() {
       <Toaster
         theme="dark"
         position={isMobile ? "bottom-center" : "bottom-right"}
-        mobileOffset={{ bottom: "16px" }}
+        // Pages with a bar at the bottom publish its height, so a toast never covers its buttons.
+        offset={{ bottom: "calc(var(--bottom-bar, 0px) + 24px)", right: "24px" }}
+        mobileOffset={{ bottom: "calc(var(--bottom-bar, 0px) + 16px)" }}
         toastOptions={{
           className: "!bg-card !border-border !text-foreground",
+          descriptionClassName: "!text-muted-foreground",
         }}
       />
     </>

@@ -6,7 +6,7 @@ import { post } from "@/api/client";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useSettings } from "./SettingsContext";
-import { SectionPanel, FieldGroup, inputClass, primaryBtnClass, secondaryBtnClass } from "./primitives";
+import { Field, SectionPanel, FieldGroup, inputClass, primaryBtnClass, secondaryBtnClass } from "./primitives";
 
 interface SecuritySectionProps {
   headingRef: React.Ref<HTMLHeadingElement>;
@@ -101,6 +101,10 @@ export function SecuritySection({ headingRef }: SecuritySectionProps) {
     }
   };
 
+  const mismatch = Boolean(
+    secPassword && secPasswordConfirm && secPassword !== secPasswordConfirm,
+  );
+
   const cancelDisable = () => {
     setSecDisableConfirm(false);
     setSecCurrentPassword("");
@@ -112,90 +116,99 @@ export function SecuritySection({ headingRef }: SecuritySectionProps) {
       headingId="settings-panel-heading"
       title={t("settings.security")}
       description={t("settings.sections.securityDescription")}
-    >
-      <FieldGroup
-        title={t("settings.security")}
-        action={
+      action={
           authEnabled
             ? <span className="inline-flex items-center gap-1.5 rounded-full bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success"><ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" /> {t("settings.sections.securityOn")}</span>
             : <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground"><ShieldOff className="h-3.5 w-3.5" aria-hidden="true" /> {t("settings.sections.securityOff")}</span>
-        }
-      >
+      }
+    >
+      <FieldGroup>
         {authEnabled ? (
-          <div className="space-y-3">
-            <p className="text-sm text-muted-foreground">{t("settings.authEnabledLabel")}</p>
+          <div className="space-y-4">
+            <p className="text-sm text-foreground">{t("settings.authEnabledLabel")}</p>
             {!secDisableConfirm ? (
               <button onClick={() => setSecDisableConfirm(true)} disabled={secBusy || !online} title={offlineTip} className={secondaryBtnClass}>
                 {t("settings.disableAuth")}
               </button>
             ) : (
-              <div className="space-y-3 rounded-md border border-danger/30 bg-danger/5 p-3">
-                <p className="text-xs text-muted-foreground">{t("settings.disableConfirmText")}</p>
-                <input
-                  type="password"
-                  placeholder={t("settings.currentPasswordPlaceholder")}
-                  value={secCurrentPassword}
-                  onChange={(e) => setSecCurrentPassword(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter") disableAuth(); }}
-                  autoFocus
-                  className={cn(inputClass, "font-mono")}
-                />
+              <form
+                onSubmit={(e) => { e.preventDefault(); void disableAuth(); }}
+                className="max-w-md space-y-3 rounded-md border border-danger/40 bg-danger/5 p-4"
+              >
+                <p className="text-sm text-foreground">{t("settings.disableConfirmText")}</p>
+                <Field label={t("settings.currentPasswordPlaceholder")}>
+                  <input
+                    type="password"
+                    value={secCurrentPassword}
+                    onChange={(e) => setSecCurrentPassword(e.target.value)}
+                    autoComplete="current-password"
+                    autoFocus
+                    className={inputClass}
+                  />
+                </Field>
                 <div className="flex gap-2">
-                  <button onClick={cancelDisable} disabled={secBusy} className={cn(secondaryBtnClass, "flex-1")}>{t("settings.cancel")}</button>
+                  <button type="button" onClick={cancelDisable} disabled={secBusy} className={cn(secondaryBtnClass, "flex-1")}>{t("settings.cancel")}</button>
                   <button
-                    onClick={disableAuth}
+                    type="submit"
                     disabled={secBusy || !online || !secCurrentPassword.trim()}
                     title={offlineTip}
-                    className="flex-1 rounded-md bg-danger px-3 py-2 text-sm font-semibold text-danger-foreground hover:bg-danger/90 min-h-[--control-min] md:min-h-9 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="flex-1 rounded-md bg-danger px-3 py-2 text-sm font-semibold text-danger-foreground hover:bg-danger/90 min-h-(--control-min) md:min-h-9 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {secBusy ? t("settings.disabling") : t("settings.confirmDisable")}
                   </button>
                 </div>
-              </div>
+              </form>
             )}
-            <p className="text-xs text-muted-foreground">{t("settings.reEnableNote")}</p>
+            <p className="text-sm text-muted-foreground">{t("settings.reEnableNote")}</p>
           </div>
         ) : (
-          <div className="space-y-3">
-            <p className="text-sm text-muted-foreground">{t("settings.authDisabledLabel")}</p>
-            {/* Identity first: who you are, and — when an account already exists — proof
-                that you own it. Asking for the current password AFTER the new one (the
-                order this form used to have) inverts every convention. */}
+          <form
+            onSubmit={(e) => { e.preventDefault(); void enableAuth(); }}
+            className="space-y-4"
+          >
+            <p className="text-sm text-foreground">{t("settings.authDisabledLabel")}</p>
+            {/* Identity first: who you are and, when an account already exists, proof that you
+                own it. The current password always comes before the new one. */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input placeholder={t("settings.secUsernamePlaceholder")} value={secUsername} onChange={(e) => setSecUsername(e.target.value)} className={inputClass} />
+              <Field label={t("settings.secUsernamePlaceholder")}>
+                <input value={secUsername} onChange={(e) => setSecUsername(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} className={inputClass} />
+              </Field>
               {hasUser && (
-                <input
-                  type="password"
-                  placeholder={t("settings.currentPasswordPlaceholder")}
-                  value={secCurrentPassword}
-                  onChange={(e) => setSecCurrentPassword(e.target.value)}
-                  className={cn(inputClass, "font-mono")}
-                />
+                <Field label={t("settings.currentPasswordPlaceholder")}>
+                  <input
+                    type="password"
+                    value={secCurrentPassword}
+                    onChange={(e) => setSecCurrentPassword(e.target.value)}
+                    autoComplete="current-password"
+                    className={inputClass}
+                  />
+                </Field>
               )}
             </div>
-            {/* Then the change itself. Both labels say "new" so neither can be mistaken
-                for the current password sitting right above them. */}
+            {/* Then the change itself. Both labels say "new", so neither can be mistaken for the
+                current password right above them. */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input type="password" placeholder={t("settings.secPasswordPlaceholder")} value={secPassword} onChange={(e) => setSecPassword(e.target.value)} className={cn(inputClass, "font-mono")} />
-              <input
-                type="password"
-                placeholder={t("settings.secConfirmNewPasswordPlaceholder")}
-                value={secPasswordConfirm}
-                onChange={(e) => setSecPasswordConfirm(e.target.value)}
-                className={cn(
-                  inputClass,
-                  "font-mono",
-                  secPassword && secPasswordConfirm && secPassword !== secPasswordConfirm && "border-danger/60",
-                )}
-              />
+              <Field label={t("settings.secPasswordPlaceholder")}>
+                <input type="password" value={secPassword} onChange={(e) => setSecPassword(e.target.value)} autoComplete="new-password" className={inputClass} />
+              </Field>
+              <Field label={t("settings.secConfirmNewPasswordPlaceholder")}>
+                <input
+                  type="password"
+                  value={secPasswordConfirm}
+                  onChange={(e) => setSecPasswordConfirm(e.target.value)}
+                  autoComplete="new-password"
+                  aria-invalid={mismatch}
+                  className={cn(inputClass, mismatch && "border-danger/60")}
+                />
+              </Field>
             </div>
-            {secPassword && secPasswordConfirm && secPassword !== secPasswordConfirm && (
-              <p className="text-xs text-danger">{t("settings.passwordsDoNotMatch")}</p>
+            {mismatch && (
+              <p role="alert" className="text-sm text-danger">{t("settings.passwordsDoNotMatch")}</p>
             )}
-            <button onClick={enableAuth} disabled={secBusy || !online} title={offlineTip} className={primaryBtnClass}>
+            <button type="submit" disabled={secBusy || !online} title={offlineTip} className={primaryBtnClass}>
               {t("settings.enableAuth")}
             </button>
-          </div>
+          </form>
         )}
       </FieldGroup>
     </SectionPanel>

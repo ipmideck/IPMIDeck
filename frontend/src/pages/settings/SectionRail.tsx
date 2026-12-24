@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Server as ServerIcon, Shield, Bell, Zap, Palette, HardDrive, Info } from "lucide-react";
+import { Server as ServerIcon, Shield, Bell, Zap, Palette, HardDrive, Boxes, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SectionDef, SettingsSectionId } from "./types";
 
@@ -11,6 +11,7 @@ export const SECTIONS: SectionDef[] = [
   { id: "energy", icon: Zap, labelKey: "settings.sections.energy" },
   { id: "appearance", icon: Palette, labelKey: "settings.sections.appearance" },
   { id: "system", icon: HardDrive, labelKey: "settings.sections.system" },
+  { id: "catalog", icon: Boxes, labelKey: "settings.sections.catalog" },
   { id: "about", icon: Info, labelKey: "settings.sections.about" },
 ];
 
@@ -41,7 +42,7 @@ export function SectionRail({ active, onSelect, variant }: SectionRailProps) {
             key={id}
             type="button"
             onClick={() => onSelect(id)}
-            className="flex items-center gap-3 border-b border-border/60 px-1 py-3.5 text-left text-sm font-medium text-foreground min-h-[--control-min] hover:bg-muted/50"
+            className="flex items-center gap-3 border-b border-border/60 px-1 py-3.5 text-left text-sm font-medium text-foreground min-h-(--control-min) hover:bg-muted/50"
           >
             <Icon className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span className="flex-1">{t(labelKey)}</span>
@@ -69,7 +70,7 @@ export function SectionRail({ active, onSelect, variant }: SectionRailProps) {
                 : "text-muted-foreground hover:bg-muted hover:text-foreground",
             )}
           >
-            <Icon className={cn("h-4 w-4 shrink-0", isActive ? "text-primary" : "text-muted-foreground")} aria-hidden="true" />
+            <Icon className={cn("h-4 w-4 shrink-0", isActive ? "text-link" : "text-muted-foreground")} aria-hidden="true" />
             <span className="truncate">{t(labelKey)}</span>
           </button>
         );

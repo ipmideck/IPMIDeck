@@ -24,9 +24,12 @@ vi.mock("sonner", () => ({
   toast: { warning: vi.fn(), error: vi.fn(), success: vi.fn(), info: vi.fn() },
 }));
 
-import { put } from "@/api/client";
+import { get, post, put } from "@/api/client";
 import { toast } from "sonner";
 import SetupPage from "@/pages/SetupPage";
+import { useAuthStore } from "@/stores/auth-store";
+import { useRackModelsStore } from "@/stores/rack-models-store";
+import { useServerStore } from "@/stores/server-store";
 
 function renderWizardAtAuthStep() {
   const view = render(
@@ -48,6 +51,7 @@ function checkbox(): HTMLInputElement {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useAuthStore.setState({ hasUser: false });
 });
 
 afterEach(() => {
@@ -114,7 +118,7 @@ describe("the setup wizard's update question", () => {
     await user.click(screen.getByRole("button", { name: /common\.continue|continue/i }));
     // The wizard moved on to the add-server step regardless: the vendor selector only exists
     // on that step.
-    await waitFor(() => expect(screen.getByRole("combobox")).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText("Vendor")).toBeTruthy());
   });
 
   async function answerAndContinue(user: ReturnType<typeof userEvent.setup>) {
@@ -147,8 +151,101 @@ describe("the setup wizard's update question", () => {
       renderWizardAtAuthStep();
       await goToAuthStep(user);
       await answerAndContinue(user);
-      await waitFor(() => expect(screen.getByRole("combobox")).toBeTruthy());
+      await waitFor(() => expect(screen.getByLabelText("Vendor")).toBeTruthy());
       expect(toast.warning).not.toHaveBeenCalled();
     },
   );
+
+  // The server refuses in the body, with a 200: the wizard must not take that for a yes.
+  it("stays on the server step when the server is refused", async () => {
+    const user = userEvent.setup();
+    renderWizardAtAuthStep();
+    await goToAuthStep(user);
+    await answerAndContinue(user);
+    await waitFor(() => expect(screen.getByLabelText("Vendor")).toBeTruthy());
+
+    vi.mocked(post).mockResolvedValueOnce({ success: false, error: "Invalid host" });
+    await user.type(screen.getByLabelText(/setup\.server\.name|server name/i), "Lab");
+    await user.type(screen.getByLabelText(/setup\.server\.host|host/i), "not a host");
+    await user.click(screen.getByRole("button", { name: /setup\.server\.addServer|add server/i }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Invalid host");
+    expect(screen.queryByText(/setup\.done\.title/)).toBeNull();
+    expect(screen.getByLabelText("Vendor")).toBeTruthy();
+  });
+
+  it("stays on the account step when the account is refused", async () => {
+    const user = userEvent.setup();
+    renderWizardAtAuthStep();
+    await goToAuthStep(user);
+    vi.mocked(post).mockResolvedValueOnce({ success: false, error: "User already exists" });
+    await user.type(screen.getByLabelText(/setup\.auth\.usernamePlaceholder|username/i), "admin");
+    const [first, second] = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[type="password"]'),
+    );
+    await user.type(first, "a-password-value");
+    await user.type(second, "a-password-value");
+    await user.click(screen.getByRole("button", { name: /common\.continue|continue/i }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("User already exists");
+    expect(checkbox()).not.toBeNull();
+  });
+
+  // A known server sends /setup to the dashboard: publishing it too early hid this step.
+  it("shows the last step before the new server reaches the app", async () => {
+    useServerStore.setState({ servers: [] });
+    useAuthStore.setState({ hasUser: true });
+    const user = userEvent.setup();
+    renderWizardAtAuthStep();
+    await goToAuthStep(user);
+    await user.type(screen.getByLabelText(/setup\.server\.name|server name/i), "Lab");
+    await user.type(screen.getByLabelText(/setup\.server\.host|host/i), "192.0.2.10");
+    await user.click(screen.getByRole("button", { name: /setup\.server\.addServer|add server/i }));
+
+    const go = await screen.findByRole("button", { name: /setup\.done\.goToDashboard|dashboard/i });
+    expect(useServerStore.getState().servers).toEqual([]);
+    vi.mocked(get).mockResolvedValueOnce({ servers: [{ id: "a", name: "Lab" }] });
+    await user.click(go);
+    await waitFor(() => expect(useServerStore.getState().servers).toHaveLength(1));
+  });
+
+  it("lets the operator say which server it is, and keeps the answer with it", async () => {
+    useAuthStore.setState({ hasUser: true });
+    useRackModelsStore.setState({ chosen: { old: "poweredge-r720" }, hydrated: true });
+    const user = userEvent.setup();
+    renderWizardAtAuthStep();
+    await goToAuthStep(user);
+    const vendor = screen.getByLabelText("Vendor") as HTMLSelectElement;
+    const model = screen.getByLabelText("Server model") as HTMLSelectElement;
+    await user.selectOptions(model, await screen.findByRole("option", { name: /ProLiant DL380 Gen9/ }));
+    expect(vendor.value).toBe("hpe");
+    await user.selectOptions(vendor, "lenovo");
+    expect(model.value).toBe("");
+
+    await user.selectOptions(model, "Another server, not in this list");
+    await user.selectOptions(screen.getByLabelText("Type"), "1U");
+    await user.type(screen.getByLabelText("Model name"), "ThinkSystem SR630");
+    await user.type(screen.getByLabelText(/setup\.server\.name|server name/i), "Lab");
+    await user.type(screen.getByLabelText(/setup\.server\.host|host/i), "192.0.2.10");
+    vi.mocked(post).mockResolvedValueOnce({ success: true, server_id: "new" });
+    await user.click(screen.getByRole("button", { name: /setup\.server\.addServer|add server/i }));
+
+    await screen.findByRole("button", { name: /setup\.done\.goToDashboard|dashboard/i });
+    expect(vi.mocked(post).mock.calls[0][1]).toMatchObject({ vendor: "lenovo" });
+    expect(put).toHaveBeenCalledWith("/api/system/app-config/rack.models", {
+      value: JSON.stringify({ old: "poweredge-r720", new: { name: "ThinkSystem SR630", units: 1 } }),
+    });
+  });
+
+  // The server refuses a second account, so asking for one again would be a dead end.
+  it("skips the account step once the account exists, in both directions", async () => {
+    useAuthStore.setState({ hasUser: true });
+    const user = userEvent.setup();
+    renderWizardAtAuthStep();
+    await goToAuthStep(user);
+    expect(screen.getByLabelText("Vendor")).toBeTruthy();
+    expect(checkbox()).toBeNull();
+    await user.click(screen.getByRole("button", { name: /common\.back|back/i }));
+    expect(screen.getByRole("button", { name: /setup\.getStarted|get started/i })).toBeTruthy();
+  });
 });

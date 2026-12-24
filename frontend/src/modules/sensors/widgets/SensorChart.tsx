@@ -1,7 +1,5 @@
 import { useSensorStore } from "@/stores/sensor-store";
-import { useRangeStore } from "@/stores/range-store";
 import { useBackendOnline } from "@/stores/connection-store";
-import { get } from "@/api/client";
 import { WifiOff } from "lucide-react";
 import {
   LineChart,
@@ -11,15 +9,15 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  Legend,
 } from "recharts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { SlidersHorizontal, Fan, LayoutGrid, LineChart as LineChartIcon } from "lucide-react";
-import { CHART_TYPE_META, sensorNamesForChart, type ChartType } from "@/modules/sensors/sensorUtils";
+import { CHART_TYPE_LABEL, CHART_TYPE_META, sensorNamesForChart, type ChartType } from "@/modules/sensors/sensorUtils";
 import { SensorFilterMenu } from "@/modules/sensors/SensorFilterMenu";
-import { cn } from "@/lib/utils";
+import { useSensorSeries } from "@/modules/sensors/useSensorSeries";
+import { cn, HEADER_ICON_BUTTON } from "@/lib/utils";
 import { useDateTimeFormat } from "@/stores/display-prefs-store";
 
 export type SensorChartView = "chart" | "cards";
@@ -102,85 +100,48 @@ const MAX_FAN_CARD_H = 160;
 function FanCard({ name, rpm, online, t }: { name: string; rpm: number | null; online: boolean; t: TFunction }) {
   const stopped = rpm == null || rpm <= 0;
   const band = fanBand(rpm ?? 0);
-  const duration = stopped ? 0 : fanSpinSeconds(rpm ?? 0);
 
-  // When the backend is offline we DON'T know the real RPM — showing a still-spinning
-  // fan would be a lie, and showing the "STOPPED" red alarm would be a different lie
-  // (we don't know it's stopped, it just hasn't been reported recently). Render a
-  // neutral, dimmed card with "—" so the user understands the state is unknown.
-  if (!online) {
-    // Parent SensorChart wrapper already applies opacity-50 grayscale — don't add a
-    // second opacity here or the two compound multiplicatively to ~30% effective.
-    return (
-      <div
-        className="flex min-h-0 min-w-0 flex-col items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/20"
-        style={{ containerType: "size", padding: "clamp(3px, 6cqmin, 10px)", gap: "clamp(2px, 4cqmin, 6px)" }}
-      >
-        <div className="flex items-center justify-center">
-          <Fan
-            className="text-muted-foreground"
-            style={{ width: "clamp(16px, 42cqmin, 44px)", height: "clamp(16px, 42cqmin, 44px)" }}
-          />
-        </div>
-        <div
-          className="max-w-full truncate uppercase tracking-wider text-muted-foreground"
-          style={{ fontSize: "clamp(7px, 13cqmin, 11px)" }}
-          title={name}
-        >
-          {name}
-        </div>
-        <div
-          className="font-mono font-semibold tabular-nums text-muted-foreground"
-          style={{ fontSize: "clamp(9px, 17cqmin, 15px)" }}
-        >
-          —
-        </div>
-      </div>
-    );
-  }
-
+  // Offline the real speed is unknown: a still-spinning fan and a red "stopped" alarm would both
+  // be wrong, so the card goes neutral with a dash. The chart wrapper already dims it.
   return (
     <div
-      className={cn("flex min-h-0 min-w-0 flex-col items-center justify-center overflow-hidden rounded-lg border", band.chip)}
+      className={cn(
+        "flex min-h-0 min-w-0 flex-col items-center justify-center overflow-hidden rounded-lg border",
+        online ? band.chip : "border-border bg-muted/20"
+      )}
       style={{ containerType: "size", padding: "clamp(3px, 6cqmin, 10px)", gap: "clamp(2px, 4cqmin, 6px)" }}
     >
-      <div className="flex items-center justify-center">
-        <Fan
-          className={cn(stopped && "animate-fan-alarm")}
-          style={
-            stopped
-              ? { color: band.stroke, width: "clamp(16px, 42cqmin, 44px)", height: "clamp(16px, 42cqmin, 44px)" }
-              : {
-                  color: band.stroke,
-                  animation: `fan-spin ${duration}s linear infinite`,
-                  transformOrigin: "50% 50%",
-                  width: "clamp(16px, 42cqmin, 44px)",
-                  height: "clamp(16px, 42cqmin, 44px)",
-                }
-          }
-        />
-      </div>
+      <Fan
+        aria-hidden="true"
+        className={cn(
+          "shrink-0 [@container_(max-height:58px)]:hidden",
+          !online ? "text-muted-foreground" : stopped ? "animate-fan-alarm" : "animate-fan-spin"
+        )}
+        style={{
+          width: "clamp(16px, 38cqmin, 44px)",
+          height: "clamp(16px, 38cqmin, 44px)",
+          ...(online && { color: band.stroke }),
+          ...(online && !stopped && { animationDuration: `${fanSpinSeconds(rpm)}s` }),
+        }}
+      />
       <div
-        className="max-w-full truncate uppercase tracking-wider text-muted-foreground"
-        style={{ fontSize: "clamp(7px, 13cqmin, 11px)" }}
+        className="max-w-full truncate text-muted-foreground"
+        style={{ fontSize: "clamp(12px, 12cqmin, 14px)", lineHeight: 1.2 }}
         title={name}
       >
         {name}
       </div>
       <div
-        className="font-mono font-semibold tabular-nums"
-        style={{ fontSize: "clamp(9px, 17cqmin, 15px)" }}
+        className={cn(
+          "max-w-full truncate font-mono font-semibold tabular-nums",
+          !online ? "text-muted-foreground" : stopped && "text-danger"
+        )}
+        style={{ fontSize: "clamp(12px, 15cqmin, 18px)", lineHeight: 1.2 }}
       >
-        {stopped ? t("widget.fanStopped") : `${rpm} RPM`}
+        {!online ? "—" : stopped ? t("widget.fanStopped") : `${rpm} RPM`}
       </div>
     </div>
   );
-}
-
-interface DataPoint {
-  /** Live: epoch ms, formatted at render. History: the UTC ISO timestamp from the server. */
-  time: string | number;
-  [key: string]: string | number | null;
 }
 
 export function SensorChart({
@@ -194,13 +155,7 @@ export function SensorChart({
   const { t } = useTranslation();
   // Re-renders on a language or date/time preference change, so ticks and tooltips re-format.
   const { formatTime, formatDateTime } = useDateTimeFormat();
-  // SEPARATE state: live (WebSocket buffer) and historical (fetched) data never mix
-  const [liveData, setLiveData] = useState<DataPoint[]>([]);
-  const [historyData, setHistoryData] = useState<DataPoint[]>([]);
-  const [loading, setLoading] = useState(false);
-  const range = useRangeStore((s) => s.range);
   const meta = CHART_TYPE_META[chartType];
-  const lastUpdateRef = useRef(0);
 
   // Cards-view container measurement — drives a fit-to-widget {cols,rows} grid so all
   // fan cards are always visible with no vertical scroll. Deps keyed off view/chartType
@@ -231,7 +186,7 @@ export function SensorChart({
     () => sensorNamesForChart(readings, chartType),
     [readings, chartType]
   );
-  const sensorsKey = allSensors.join(" "); // stable string dep for effects (avoids array identity churn)
+  const { points: chartData, loading, range } = useSensorSeries(serverId, allSensors);
 
   const hiddenSet = useMemo(() => new Set(hiddenSensors ?? []), [hiddenSensors]);
   // Visible = matching sensors minus the user-hidden ones. Colors are keyed off allSensors
@@ -241,92 +196,6 @@ export function SensorChart({
     const i = allSensors.indexOf(name);
     return meta.basePalette[(i < 0 ? 0 : i) % meta.basePalette.length];
   };
-
-  // Live buffer: poll store on interval and append epoch-ms points (collects ALL matching
-  // sensors; render-time filter decides what is shown). Gated to range === "live".
-  useEffect(() => {
-    if (range !== "live") return;
-    if (!serverId) return;
-    const interval = setInterval(() => {
-      const r = useSensorStore.getState().readings[serverId];
-      if (!r) return;
-
-      const now = Date.now();
-      if (now - lastUpdateRef.current < 2000) return;
-      lastUpdateRef.current = now;
-
-      // Keep the instant, not a formatted string: the axis formats it at render time, so a
-      // language or date/time preference change re-labels points already in the buffer.
-      const point: DataPoint = { time: now };
-      for (const name of sensorNamesForChart(r, chartType)) {
-        point[name] = r[name]?.value ?? null;
-      }
-
-      setLiveData((prev) => [...prev, point].slice(-60));
-    }, 3000);
-
-    return () => clearInterval(interval);
-  }, [serverId, chartType, range]);
-
-  // History fetch with stale-request guard + rolling refresh (fetches ALL matching sensors).
-  useEffect(() => {
-    if (range === "live") {
-      setHistoryData([]);
-      return;
-    }
-    if (!serverId) return;
-
-    const names = sensorsKey ? sensorsKey.split(" ") : [];
-    if (names.length === 0) {
-      setHistoryData([]);
-      setLoading(false);
-      return;
-    }
-
-    let cancelled = false;
-    setHistoryData([]);
-    setLoading(true);
-
-    const toIso = (t: string) =>
-      /[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : t.replace(" ", "T") + "Z";
-
-    async function loadHistory() {
-      const results = await Promise.all(
-        names.map((name) =>
-          get<{ data: { value: number; timestamp: string }[] }>(
-            `/api/modules/sensors/${serverId}/history?sensor_name=${encodeURIComponent(name)}&range=${range}`
-          )
-            .then((r) => ({ name, data: r.data }))
-            .catch(() => ({ name, data: [] as { value: number; timestamp: string }[] }))
-        )
-      );
-      if (cancelled) return;
-      const byTs = new Map<string, DataPoint>();
-      for (const { name, data } of results) {
-        for (const pt of data) {
-          const iso = toIso(pt.timestamp);
-          const row = byTs.get(iso) ?? { time: iso };
-          row[name] = pt.value;
-          byTs.set(iso, row);
-        }
-      }
-      const merged = [...byTs.values()].sort((a, b) =>
-        String(a.time).localeCompare(String(b.time))
-      );
-      if (cancelled) return;
-      setHistoryData(merged);
-      setLoading(false);
-    }
-
-    loadHistory();
-    const id = setInterval(loadHistory, 15000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [serverId, range, sensorsKey]);
-
-  const chartData = range === "live" ? liveData : historyData;
 
   // Header chrome (view toggle + sensor filter) now lives in the widget card
   // HEADER via SensorChartHeaderActions (see registry) — no longer rendered
@@ -342,7 +211,7 @@ export function SensorChart({
   } else if (allSensors.length === 0) {
     body = (
       <div className="flex h-full flex-col items-center justify-center text-center text-sm text-muted-foreground">
-        <p>{t("widget.chartNoSensors", { type: chartType })}</p>
+        <p>{t("widget.chartNoSensors", { type: t(CHART_TYPE_LABEL[chartType]) })}</p>
         <p className="mt-1 text-xs">{t("widget.chartWaitingReadings")}</p>
       </div>
     );
@@ -382,20 +251,20 @@ export function SensorChart({
         })}
       </div>
     );
-  } else if (range !== "live" && loading && historyData.length === 0) {
+  } else if (range !== "live" && loading && chartData.length === 0) {
     body = (
       <div className="flex h-full items-center justify-center">
         <div className="h-5 w-5 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
       </div>
     );
-  } else if (range !== "live" && !loading && historyData.length === 0) {
+  } else if (range !== "live" && chartData.length === 0) {
     body = (
       <div className="flex h-full flex-col items-center justify-center text-center text-sm text-muted-foreground">
         <p>{t("widget.noDataForRange")}</p>
         <p className="mt-1 text-xs">{t("widget.noDataForRangeHint")}</p>
       </div>
     );
-  } else if (range === "live" && liveData.length < 2) {
+  } else if (range === "live" && chartData.length < 2) {
     body = (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
         {t("widget.waitingForData")}
@@ -403,61 +272,75 @@ export function SensorChart({
     );
   } else {
     body = (
-      <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={chartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-          <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" vertical={false} />
-          <XAxis
-            dataKey="time"
-            tick={{ fontSize: 10, fill: "var(--color-muted-foreground)" }}
-            tickLine={false}
-            axisLine={false}
-            interval="preserveStartEnd"
-            tickFormatter={(t: string | number) =>
-              range === "live"
-                ? formatTime(t, { seconds: true, clock24: true })
-                : formatTime(t, { seconds: false, clock24: true })
-            }
-          />
-          <YAxis
-            tick={{ fontSize: 10, fill: "var(--color-muted-foreground)" }}
-            tickLine={false}
-            axisLine={false}
-            width={48}
-          />
-          <Tooltip
-            contentStyle={{
-              background: "var(--color-card)",
-              border: "1px solid var(--color-border)",
-              borderRadius: "6px",
-              fontSize: "12px",
-            }}
-            labelStyle={{ color: "var(--color-muted-foreground)" }}
-            labelFormatter={(t) =>
-              range === "live"
-                ? formatTime(t as string | number, { seconds: true, clock24: true })
-                : formatDateTime(t as string | number, { seconds: false, clock24: true })
-            }
-          />
-          <Legend
-            wrapperStyle={{ fontSize: "11px", paddingTop: "4px" }}
-            iconType="square"
-            iconSize={8}
-          />
+      <div className="flex h-full flex-col">
+        <div className="min-h-0 flex-1">
+          <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height: 1 }}>
+            <LineChart data={chartData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" vertical={false} />
+              <XAxis
+                dataKey="time"
+                tick={{ fontSize: 12, fill: "var(--color-muted-foreground)" }}
+                tickLine={false}
+                axisLine={false}
+                interval="preserveStartEnd"
+                minTickGap={24}
+                tickFormatter={(t: string | number) =>
+                  range === "live"
+                    ? formatTime(t, { seconds: true, clock24: true })
+                    : formatTime(t, { seconds: false, clock24: true })
+                }
+              />
+              <YAxis
+                tick={{ fontSize: 12, fill: "var(--color-muted-foreground)" }}
+                tickLine={false}
+                axisLine={false}
+                width={48}
+              />
+              <Tooltip
+                contentStyle={{
+                  background: "var(--color-card)",
+                  border: "1px solid var(--color-border)",
+                  borderRadius: "6px",
+                  fontSize: "12px",
+                }}
+                labelStyle={{ color: "var(--color-muted-foreground)" }}
+                labelFormatter={(t) =>
+                  range === "live"
+                    ? formatTime(t as string | number, { seconds: true, clock24: true })
+                    : formatDateTime(t as string | number, { seconds: false, clock24: true })
+                }
+              />
+              {visibleSensors.map((sensor) => (
+                <Line
+                  key={sensor}
+                  type="monotone"
+                  dataKey={sensor}
+                  stroke={colorFor(sensor)}
+                  strokeWidth={2}
+                  dot={false}
+                  activeDot={{ r: 3 }}
+                  connectNulls
+                  opacity={allSensors.indexOf(sensor) === 0 ? 1 : 0.7}
+                />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+        {/* Our own list instead of the library's legend: that one is measured only once, so after
+            a resize the lines stayed squeezed into the space left by the old legend. */}
+        <ul className="flex max-h-10 shrink-0 flex-wrap justify-center gap-x-3 overflow-y-auto pt-1 text-2xs">
           {visibleSensors.map((sensor) => (
-            <Line
-              key={sensor}
-              type="monotone"
-              dataKey={sensor}
-              stroke={colorFor(sensor)}
-              strokeWidth={1.5}
-              dot={false}
-              activeDot={{ r: 3 }}
-              connectNulls
-              opacity={allSensors.indexOf(sensor) === 0 ? 1 : 0.7}
-            />
+            <li key={sensor} className="flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="h-2.5 w-2.5 shrink-0"
+                style={{ background: colorFor(sensor) }}
+              />
+              {sensor}
+            </li>
           ))}
-        </LineChart>
-      </ResponsiveContainer>
+        </ul>
+      </div>
     );
   }
 
@@ -466,7 +349,7 @@ export function SensorChart({
   // the top-right control icons. Small, unobtrusive, always reachable.
   const disconnectedOverlay = !online ? (
     <div className="pointer-events-none absolute bottom-2 left-2 z-10">
-      <div className="flex items-center gap-1.5 rounded-md border border-danger/30 bg-card/95 px-2 py-0.5 text-[10px] font-medium text-danger shadow">
+      <div className="flex items-center gap-1.5 rounded-md border border-danger/30 bg-card/95 px-2 py-0.5 text-2xs font-medium text-danger shadow">
         <WifiOff className="h-3 w-3" />
         {t("power.disconnected")}
       </div>
@@ -539,9 +422,9 @@ export function SensorChartHeaderActions({
         title={view === "chart" ? t("widget.showFansAsCards") : t("widget.showChart")}
         onMouseDown={(e) => e.stopPropagation()}
         onClick={() => onViewChange(view === "chart" ? "cards" : "chart")}
-        className="flex items-center rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted"
+        className={HEADER_ICON_BUTTON}
       >
-        {view === "chart" ? <LayoutGrid className="h-3 w-3" /> : <LineChartIcon className="h-3 w-3" />}
+        {view === "chart" ? <LayoutGrid className="h-4 w-4" /> : <LineChartIcon className="h-4 w-4" />}
       </button>
     ) : null;
 
@@ -555,13 +438,10 @@ export function SensorChartHeaderActions({
         aria-expanded={filterOpen}
         onMouseDown={(e) => e.stopPropagation()}
         onClick={() => setFilterOpen((o) => !o)}
-        className={cn(
-          "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] hover:bg-muted",
-          hiddenSet.size > 0 ? "text-primary" : "text-muted-foreground"
-        )}
+        className={cn(HEADER_ICON_BUTTON, hiddenSet.size > 0 && "text-link")}
         title={t("widget.chooseSensorsTitle")}
       >
-        <SlidersHorizontal className="h-3 w-3" />
+        <SlidersHorizontal className="h-4 w-4" />
         {hiddenSet.size > 0 && <span>{visibleSensors.length}/{allSensors.length}</span>}
       </button>
     ) : null;

@@ -44,13 +44,13 @@ function EntryCard({ entry, isCurrent }: { entry: ChangelogEntry; isCurrent: boo
           <span className="text-xs text-muted-foreground">{entry.date}</span>
         )}
         {isCurrent && (
-          <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+          <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground">
             {t("updates.installed")}
           </span>
         )}
         {/* A security release reads as one without colour: badge word + glyph + token. */}
         {entry.is_security && (
-          <span className="inline-flex items-center gap-1 rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-[11px] font-medium text-danger">
+          <span className="inline-flex items-center gap-1 rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-2xs font-medium text-danger">
             <ShieldAlert className="h-3 w-3" aria-hidden="true" />
             {t("updates.securityRelease")}
           </span>
@@ -229,7 +229,7 @@ export function ChangelogDialog() {
               {t("updates.viewAllReleases")}
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </a>
-            <Dialog.Close className="rounded-md border border-border px-3 py-1.5 text-sm font-medium min-h-[--control-min] md:min-h-8 hover:bg-muted">
+            <Dialog.Close className="rounded-md border border-border px-3 py-1.5 text-sm font-medium min-h-(--control-min) md:min-h-8 hover:bg-muted">
               {t("common.close")}
             </Dialog.Close>
           </div>

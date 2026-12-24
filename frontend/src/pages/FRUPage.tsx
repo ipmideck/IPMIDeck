@@ -6,6 +6,7 @@ import { useServerStore } from "@/stores/server-store";
 import { useSensorStore } from "@/stores/sensor-store";
 import { useBackendOnline } from "@/stores/connection-store";
 import { get, post } from "@/api/client";
+import { copyText } from "@/lib/clipboard";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/common/EmptyState";
 import { useDateTimeFormat } from "@/stores/display-prefs-store";
@@ -20,6 +21,7 @@ interface FRUData {
 function cleanSection(raw: string, t: TFunction): string {
   const s = raw.replace(/^FRU Device Description\s*:?\s*/i, "").trim();
   if (/builtin fru device/i.test(s)) return t("fru.section.systemBoard");
+  if (/^(board|chassis|product)$/i.test(s)) return t(`fru.section.${s.toLowerCase()}`);
   const ps = s.match(/^PS(\d+)/i);
   if (ps) return t("fru.section.powerSupply", { n: ps[1] });
   const bp = s.match(/^BP(\d+)/i);
@@ -27,6 +29,15 @@ function cleanSection(raw: string, t: TFunction): string {
   if (/^PERC/i.test(s) || /storage cntlr/i.test(s)) return t("fru.section.storageController");
   if (/^NDC/i.test(s)) return t("fru.section.networkDaughterCard");
   return s || raw;
+}
+
+/** The field name in the interface language; ipmitool's own name when it is not a standard one. */
+function fieldLabel(field: string, t: TFunction): string {
+  const key = field
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+(.)/g, (_, c: string) => c.toUpperCase());
+  return t(`fru.field.${key}`, { defaultValue: field });
 }
 
 /** Pick the first present value among candidate field names within a section. */
@@ -45,22 +56,32 @@ export default function FRUPage() {
   const readings = useSensorStore((s) => (contextServerId ? s.readings[contextServerId] : undefined));
   const [data, setData] = useState<FRUData | null>(null);
   const [loading, setLoading] = useState(false);
+  // True once this server has answered, so "no data" is never shown while still asking.
+  const [loaded, setLoaded] = useState(false);
   const online = useBackendOnline();
 
-  const loadFRU = async () => {
-    if (!contextServerId) return;
+  const loadFRU = async (serverId: string) => {
     try {
-      const res = await get<FRUData>(`/api/modules/fru/${contextServerId}`);
-      setData(res);
+      const res = await get<FRUData>(`/api/modules/fru/${serverId}`);
+      // The server may have been switched while this one was answering.
+      if (useServerStore.getState().contextServerId === serverId) setData(res);
     } catch { /* ignore */ }
+    if (useServerStore.getState().contextServerId === serverId) setLoaded(true);
   };
 
   const refresh = async () => {
     if (!contextServerId) return;
     setLoading(true);
     try {
-      await post(`/api/modules/fru/${contextServerId}/refresh`);
-      await loadFRU();
+      const res = await post<{ success: boolean; error?: string }>(
+        `/api/modules/fru/${contextServerId}/refresh`
+      );
+      // An unreachable BMC is answered with a 200 and success: false.
+      if (!res.success) {
+        toast.error(res.error || t("fru.refreshFailed"));
+        return;
+      }
+      await loadFRU(contextServerId);
       toast.success(t("fru.refreshed"));
     } catch {
       toast.error(t("fru.refreshFailed"));
@@ -69,12 +90,29 @@ export default function FRUPage() {
     }
   };
 
-  useEffect(() => { loadFRU(); }, [contextServerId]);
+  useEffect(() => {
+    // Never leave the previous server's hardware on screen under the new server's name.
+    setData(null);
+    setLoaded(false);
+    if (contextServerId) void loadFRU(contextServerId);
+  }, [contextServerId]);
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    toast.success(t("fru.copied"));
+  const copyToClipboard = async (text: string) => {
+    if (await copyText(text)) toast.success(t("fru.copied"));
+    else toast.error(t("fru.copyFailed"));
   };
+
+  const copyButton = (value: string, field: string) => (
+    <button
+      type="button"
+      onClick={() => void copyToClipboard(value)}
+      aria-label={t("fru.copyField", { field })}
+      title={t("fru.copyField", { field })}
+      className="inline-flex min-h-(--control-min) min-w-(--control-min) shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground md:min-h-7 md:min-w-7"
+    >
+      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+    </button>
+  );
 
   const sections = data?.sections || {};
   const hasSections = Object.keys(sections).length > 0;
@@ -111,14 +149,14 @@ export default function FRUPage() {
       <Header title={t("nav.fru")}>
         <button
           onClick={refresh}
-          disabled={loading || !online}
+          disabled={loading || !online || !contextServerId}
           title={!online ? t("header.backendDisconnected") : undefined}
-          className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex min-h-(--control-min) items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8"
         >
-          <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} /> {t("fru.refresh")}
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" /> {t("fru.refresh")}
         </button>
       </Header>
-      <div className="flex-1 overflow-auto p-6">
+      <div className="flex-1 overflow-auto p-4 sm:p-6">
         {!hasSections ? (
           !contextServerId ? (
             <EmptyState
@@ -126,6 +164,11 @@ export default function FRUPage() {
               title={t("fru.noServerTitle")}
               description={t("fru.noServerDescription")}
             />
+          ) : !loaded ? (
+            <div className="mx-auto max-w-6xl space-y-6" aria-hidden="true">
+              <div className="h-36 animate-pulse rounded-lg border border-border bg-muted" />
+              <div className="h-64 animate-pulse rounded-lg border border-border bg-muted" />
+            </div>
           ) : (
             <EmptyState
               icon={CircuitBoard}
@@ -143,7 +186,7 @@ export default function FRUPage() {
               <div className="rounded-lg border border-border bg-card p-5 shadow-sm">
                 <div className="flex items-start gap-4">
                   <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-primary/10">
-                    <Server className="h-6 w-6 text-primary" />
+                    <Server className="h-6 w-6 text-link" aria-hidden="true" />
                   </div>
                   <div className="min-w-0 flex-1">
                     {/* Value-first: the system model is the lead element, foreground + bold. */}
@@ -154,34 +197,27 @@ export default function FRUPage() {
                         // Stacked label-over-value: the muted field name is secondary,
                         // the mono value is the foreground lead (value-first, D-06).
                         <div className="flex flex-col gap-0.5">
-                          <span className="uppercase tracking-wide text-[10px] font-medium text-muted-foreground">{t("fru.serviceTag")}</span>
+                          <span className="text-xs text-muted-foreground">{t("fru.serviceTag")}</span>
                           <div className="flex items-center gap-1.5">
                             <span className="font-mono text-sm font-semibold text-foreground">{summary.serviceTag}</span>
-                            <button
-                              onClick={() => copyToClipboard(summary.serviceTag!)}
-                              aria-label={t("fru.copyField", { field: t("fru.serviceTag") })}
-                              title={t("fru.copyField", { field: t("fru.serviceTag") })}
-                              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded hover:bg-muted"
-                            >
-                              <Copy className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-                            </button>
+                            {copyButton(summary.serviceTag, t("fru.serviceTag"))}
                           </div>
                         </div>
                       )}
                       {summary.assetTag && (
                         <div className="flex flex-col gap-0.5">
-                          <span className="uppercase tracking-wide text-[10px] font-medium text-muted-foreground">{t("fru.assetTag")}</span>
-                          <span className="font-mono text-sm font-semibold text-foreground">{summary.assetTag}</span>
+                          <span className="text-xs text-muted-foreground">{t("fru.assetTag")}</span>
+                          <span className="flex min-h-(--control-min) items-center font-mono text-sm font-semibold text-foreground md:min-h-7">{summary.assetTag}</span>
                         </div>
                       )}
                       <div className="flex flex-col gap-0.5">
-                        <span className="flex items-center gap-1 uppercase tracking-wide text-[10px] font-medium text-muted-foreground">
-                          <Cpu className="h-3 w-3" />
+                        <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                          <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
                           {t("fru.cpusDetected")}
                         </span>
                         {/* Inferred from live sensor readings — when offline that count
                             would be the LAST seen, so we render an em dash instead. */}
-                        <span className="text-sm font-semibold text-foreground">{online && cpuCount > 0 ? cpuCount : "—"}</span>
+                        <span className="flex min-h-(--control-min) items-center font-mono text-sm font-semibold text-foreground md:min-h-7">{online && cpuCount > 0 ? cpuCount : "—"}</span>
                       </div>
                     </div>
                   </div>
@@ -190,8 +226,8 @@ export default function FRUPage() {
             )}
 
             {/* Honest capability note — IPMI/FRU does not expose CPU model or RAM. */}
-            <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/30 p-3 text-sm text-muted-foreground">
+              <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <p>
                 {t("fru.capabilityNote")}
               </p>
@@ -203,26 +239,17 @@ export default function FRUPage() {
                 (non-muted) device title as the scan anchor, and field VALUES lead each row. */}
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               {Object.entries(sections).map(([section, fields]) => (
-                <div key={section} className="overflow-hidden rounded-lg border border-border bg-card shadow-sm transition-shadow hover:shadow-md">
+                <div key={section} className="overflow-hidden rounded-lg border border-border bg-card shadow-sm">
                   <div className="border-b border-border bg-muted px-4 py-2.5">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">{cleanSection(section, t)}</h3>
+                    <h3 className="text-sm font-semibold text-foreground">{cleanSection(section, t)}</h3>
                   </div>
                   <div className="divide-y divide-border">
                     {fields.map((f, i) => (
-                      <div key={i} className="flex items-center justify-between gap-4 px-4 py-2">
-                        <span className="text-[11px] text-muted-foreground truncate">{f.field}</span>
-                        <div className="flex items-center gap-1">
-                          <span className="font-mono text-xs font-semibold text-foreground truncate max-w-[180px]">{f.value}</span>
-                          {(f.field.toLowerCase().includes("serial") || f.field.toLowerCase().includes("part")) && (
-                            <button
-                              onClick={() => copyToClipboard(f.value)}
-                              aria-label={t("fru.copyField", { field: f.field })}
-                              title={t("fru.copyField", { field: f.field })}
-                              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded hover:bg-muted"
-                            >
-                              <Copy className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-                            </button>
-                          )}
+                      <div key={i} className="flex min-h-(--control-min) items-center justify-between gap-4 px-4 py-1 md:min-h-9">
+                        <span className="shrink-0 text-xs text-muted-foreground">{fieldLabel(f.field, t)}</span>
+                        <div className="flex min-w-0 items-center gap-1">
+                          <span className="min-w-0 text-right font-mono text-xs font-semibold text-foreground [overflow-wrap:anywhere]">{f.value}</span>
+                          {/serial|part/i.test(f.field) && copyButton(f.value, fieldLabel(f.field, t))}
                         </div>
                       </div>
                     ))}

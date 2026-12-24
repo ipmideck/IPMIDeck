@@ -12,11 +12,12 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Switch } from "@/components/common/Switch";
 import { useUIOverlayStore } from "@/stores/ui-overlay-store";
 import { useUpdateStore } from "@/stores/update-store";
 import { useDateTimeFormat } from "@/stores/display-prefs-store";
 import { useSettings } from "./SettingsContext";
-import { SectionPanel, FieldGroup, secondaryBtnClass } from "./primitives";
+import { SectionPanel, FieldGroup, SettingRow, secondaryBtnClass } from "./primitives";
 
 interface AboutSectionProps {
   headingRef: React.Ref<HTMLHeadingElement>;
@@ -88,7 +89,7 @@ export function AboutSection({ headingRef }: AboutSectionProps) {
       title={t("settings.about.title")}
       description={t("settings.sections.aboutDescription")}
     >
-      <FieldGroup title={t("settings.about.title")}>
+      <FieldGroup>
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-3">
             <span className="text-sm text-muted-foreground">{t("settings.version")}</span>
@@ -96,7 +97,7 @@ export function AboutSection({ headingRef }: AboutSectionProps) {
             <button
               type="button"
               onClick={() => setChangelogOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 font-mono text-sm min-h-[--control-min] md:min-h-8 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 font-mono text-sm min-h-(--control-min) md:min-h-8 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
             >
               {version ?? "—"}
               <span className="font-sans text-xs text-muted-foreground underline underline-offset-2">
@@ -111,14 +112,14 @@ export function AboutSection({ headingRef }: AboutSectionProps) {
               <p className="text-sm font-medium">Luigi Tanzillo</p>
               <p className="text-xs text-muted-foreground">{t("settings.creatorRole")}</p>
               <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                <a href="https://github.com/dev-luigi" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground">
-                  <Code2 className="h-3 w-3" /> dev-luigi <ExternalLink className="h-2.5 w-2.5" />
+                <a href="https://github.com/dev-luigi" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-(--control-min) items-center gap-1.5 rounded-md border border-border px-2.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground md:min-h-8">
+                  <Code2 className="h-3.5 w-3.5" aria-hidden="true" /> dev-luigi <ExternalLink className="h-3 w-3" aria-hidden="true" />
                 </a>
-                <a href="https://luigitanzillo.it/" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground">
-                  <Globe className="h-3 w-3" /> luigitanzillo.it <ExternalLink className="h-2.5 w-2.5" />
+                <a href="https://luigitanzillo.it/" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-(--control-min) items-center gap-1.5 rounded-md border border-border px-2.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground md:min-h-8">
+                  <Globe className="h-3.5 w-3.5" aria-hidden="true" /> luigitanzillo.it <ExternalLink className="h-3 w-3" aria-hidden="true" />
                 </a>
-                <a href="https://github.com/sponsors/dev-luigi" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-md border border-pink-500/30 bg-pink-500/10 px-2 py-0.5 text-[11px] font-medium text-pink-400 transition-colors hover:bg-pink-500/20">
-                  <Heart className="h-3 w-3 fill-current" /> {t("settings.sponsor")} <ExternalLink className="h-2.5 w-2.5" />
+                <a href="https://github.com/sponsors/dev-luigi" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-(--control-min) items-center gap-1.5 rounded-md border border-pink-500/40 bg-pink-500/10 px-2.5 text-xs font-medium text-pink-700 transition-colors hover:bg-pink-500/20 md:min-h-8 dark:text-pink-400">
+                  <Heart className="h-3.5 w-3.5 fill-current" aria-hidden="true" /> {t("settings.sponsor")} <ExternalLink className="h-3 w-3" aria-hidden="true" />
                 </a>
               </div>
             </div>
@@ -135,44 +136,29 @@ export function AboutSection({ headingRef }: AboutSectionProps) {
         {suppressed && (
           <p
             role="status"
-            className="mb-4 flex items-start gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
+            className="mb-4 flex items-start gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm text-muted-foreground"
           >
-            <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{t("updates.suppressedByConfig")}</span>
           </p>
         )}
 
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <label id="updates-consent-label" className="text-sm font-medium text-foreground">
-              {t("updates.consentLabel")}
-            </label>
-            <p className="mt-1 text-xs text-muted-foreground">{t("updates.consentHint")}</p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={consent}
+        <SettingRow
+          labelId="updates-consent-label"
+          label={t("updates.consentLabel")}
+          hint={t("updates.consentHint")}
+        >
+          <Switch
+            checked={consent}
             aria-labelledby="updates-consent-label"
             disabled={suppressed || !online}
             title={!online ? offlineTip : undefined}
             onClick={() => void handleConsent(!consent)}
-            className={cn(
-              "relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors min-h-[--control-min] min-w-[--control-min] md:min-h-6 md:min-w-11 disabled:cursor-not-allowed disabled:opacity-50",
-              consent ? "bg-success" : "bg-muted",
-            )}
-          >
-            <span
-              className={cn(
-                "pointer-events-none inline-block h-5 w-5 transform rounded-full bg-background shadow ring-0 transition",
-                consent ? "translate-x-5" : "translate-x-0",
-              )}
-            />
-          </button>
-        </div>
+          />
+        </SettingRow>
 
         {consentError && (
-          <p role="alert" className="mt-2 flex items-center gap-1.5 text-xs text-danger">
+          <p role="alert" className="mt-2 flex items-center gap-1.5 text-sm text-danger">
             <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {t("updates.consentFailed")}
           </p>
@@ -204,7 +190,7 @@ export function AboutSection({ headingRef }: AboutSectionProps) {
         {/* Every outcome is announced, and none of them relies on colour alone. */}
         <div className="mt-3 min-h-[1.25rem]">
           {result === "upToDate" && (
-            <p role="status" className="flex items-center gap-1.5 text-xs text-success">
+            <p role="status" className="flex items-center gap-1.5 text-sm text-success">
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               {t("updates.upToDate", { version: version ?? "" })}
             </p>
@@ -213,7 +199,7 @@ export function AboutSection({ headingRef }: AboutSectionProps) {
             <p
               role="status"
               className={cn(
-                "flex flex-wrap items-center gap-1.5 text-xs",
+                "flex flex-wrap items-center gap-1.5 text-sm",
                 state?.is_security ? "text-danger" : "text-foreground",
               )}
             >
@@ -235,7 +221,7 @@ export function AboutSection({ headingRef }: AboutSectionProps) {
             </p>
           )}
           {result === "failed" && (
-            <p role="alert" className="flex items-center gap-1.5 text-xs text-danger">
+            <p role="alert" className="flex items-center gap-1.5 text-sm text-danger">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               {t("updates.checkFailed")}
             </p>

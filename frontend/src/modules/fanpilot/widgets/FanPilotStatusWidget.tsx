@@ -1,7 +1,9 @@
 import { useTranslation } from "react-i18next";
-import { Fan, Cpu } from "lucide-react";
+import { Fan, Cpu, SlidersHorizontal } from "lucide-react";
 import { useBackendOnline } from "@/stores/connection-store";
 import { useFanpilotStore } from "@/stores/fanpilot-store";
+import { groupSpeedsText } from "@/modules/fanpilot/fanGroups";
+import { profileName } from "@/modules/fanpilot/profileText";
 
 interface FanPilotStatusWidgetProps {
   serverId: string;
@@ -27,10 +29,10 @@ export function FanPilotStatusWidget({ serverId }: FanPilotStatusWidgetProps) {
     return (
       <div className="flex h-full items-center justify-between opacity-50 grayscale transition-[filter,opacity]">
         <div className="flex flex-col gap-0.5">
-          <span className="text-[11px] font-medium text-muted-foreground">{t("widget.disconnected")}</span>
+          <span className="text-xs text-muted-foreground">{t("widget.disconnected")}</span>
           <span className="text-sm font-semibold text-muted-foreground">—</span>
         </div>
-        <div className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+        <div className="rounded-full bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground">
           {t("widget.offline")}
         </div>
       </div>
@@ -41,20 +43,34 @@ export function FanPilotStatusWidget({ serverId }: FanPilotStatusWidgetProps) {
   // Cyan is the reserved cooling/fan motif (Fan icon when FanPilot drives the fans);
   // BMC-auto reads as a neutral Cpu state.
   const enabled = !!status?.enabled;
-  const StateIcon = enabled ? Fan : Cpu;
+  const manual = status?.mode === "manual";
+  const groups = status?.mode === "groups" ? status.groups : null;
+  const StateIcon = enabled ? Fan : manual ? SlidersHorizontal : Cpu;
   return (
-    <div className="flex h-full items-center justify-between">
-      <div className="flex flex-col gap-0.5">
-        <span className="text-[11px] font-medium text-muted-foreground">
-          {enabled ? t("widget.fanpilotActive") : t("widget.bmcAuto")}
+    <div className="flex h-full items-center justify-between gap-2">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-xs text-muted-foreground">
+          {groups
+            ? t("fanpilot.groupsTitle")
+            : enabled
+            ? t("widget.fanpilotActive")
+            : manual
+              ? t("fanpilot.fanMode")
+              : t("widget.bmcAuto")}
         </span>
-        <span className="text-sm font-semibold text-foreground">
-          {status?.profile?.name || t("widget.noProfile")}
+        <span className="truncate text-base font-semibold text-foreground">
+          {groups
+            ? groupSpeedsText(groups) || "—"
+            : manual
+            ? `${t("fanpilot.fixedAt")} ${status?.speedPct ?? "—"}%`
+            : status?.profile?.name
+              ? profileName(t, status.profile.name)
+              : t("widget.noProfile")}
         </span>
       </div>
-      <div className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${enabled ? "bg-cyan/10 text-cyan-ink" : "bg-muted text-muted-foreground"}`}>
-        <StateIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
-        {enabled ? t("widget.active") : t("widget.auto")}
+      <div className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium ${enabled ? "bg-cyan/10 text-cyan-ink" : "bg-muted text-muted-foreground"}`}>
+        <StateIcon className={`h-3 w-3 shrink-0 ${enabled ? "animate-fan-spin" : ""}`} aria-hidden="true" />
+        {enabled ? t("widget.active") : manual ? t("fanpilot.modeManual") : t("widget.auto")}
       </div>
     </div>
   );

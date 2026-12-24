@@ -15,7 +15,12 @@ vi.mock("react-router-dom", async (orig) => ({
 
 function Harness() {
   useKeyboardShortcuts();
-  return <input data-testid="field" aria-label="field" />;
+  return (
+    <>
+      <input data-testid="field" aria-label="field" />
+      <select data-testid="choice" aria-label="choice" />
+    </>
+  );
 }
 
 function renderHarness() {
@@ -47,6 +52,15 @@ describe("useKeyboardShortcuts input-focus guard (UX-01 / D-07)", () => {
     expect(field).toHaveFocus();
 
     // Typing "f" into the field must NOT trigger the /fanpilot page shortcut.
+    await user.keyboard("f");
+    expect(navSpy).not.toHaveBeenCalled();
+  });
+
+  // A letter typed in a dropdown picks an option: it must not change page under the user.
+  it("does NOT navigate when 'f' is typed while a dropdown is focused", async () => {
+    const user = userEvent.setup();
+    renderHarness();
+    screen.getByTestId("choice").focus();
     await user.keyboard("f");
     expect(navSpy).not.toHaveBeenCalled();
   });
