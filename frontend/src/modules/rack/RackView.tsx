@@ -158,7 +158,7 @@ export default function RackView({ summaries, online, full, openId, onOpen }: {
   const view = useStage({
     units, openId, onOpen, onPickPart: pick, onEscape: closeEditor, room: { names: 184, notes: 232 },
   });
-  const { stage, ready, wide, hoveredUnit, pointUnit, shownPart, heading, rows } = view;
+  const { stage, ready, hoveredUnit, pointUnit, shownPart, heading, rows } = view;
 
   const speeds = JSON.stringify(
     Object.fromEntries(

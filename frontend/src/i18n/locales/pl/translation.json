@@ -522,6 +522,55 @@
         "power": "Nieoczekiwane włączenie lub wyłączenie"
       }
     },
+    "integrations": {
+      "enabled": "Wpuść inne systemy",
+      "enabledHint": "Tylko z kluczem utworzonym tutaj.",
+      "keys": "Klucze",
+      "newKey": "Nowy klucz",
+      "noKeys": "Utwórz osobny dla każdego systemu: jeden odbierzesz, nie ruszając pozostałych.",
+      "name": "Nazwa",
+      "may": "Odczyt jest zawsze dozwolony. Dodatkowo:",
+      "allow": {
+        "power_on": "Włączanie serwerów",
+        "power_off": "Wyłączanie i ponowne uruchamianie serwerów",
+        "fans": "Wybór, co steruje wentylatorami"
+      },
+      "can": {
+        "read": "odczytuje",
+        "power_on": "włącza",
+        "power_off": "wyłącza",
+        "fans": "zmienia wentylatory"
+      },
+      "noServer": "żaden serwer",
+      "lastUsed": "Ostatnie użycie: {{when}}",
+      "neverUsed": "Nigdy nieużywany",
+      "secret": "Skopiuj teraz klucz {{name}}: nie zostanie pokazany ponownie.",
+      "deleteConfirm": "{{name}} od razu przestanie działać.",
+      "connect": "Jak się połączyć",
+      "address": "Adres",
+      "lan": "Sieć lokalna",
+      "system": "System",
+      "otherMcp": "Inne AI",
+      "script": "Skrypt",
+      "putYourKey": "Wstaw jeden ze swoich kluczy w miejsce {{word}}.",
+      "outside": "Spoza twojej sieci",
+      "outsideHint": "Użyj VPN, na przykład Tailscale, zamiast otwierać port w routerze.",
+      "tailscaleOn": "Tailscale jest włączony. Ten komputer to {{address}}.",
+      "tailscaleServe": "Aby mieć adres https w swojej sieci Tailscale, uruchom to na komputerze z IPMIDeck:",
+      "log": "Ostatnie polecenia",
+      "did": {
+        "on": "włączony",
+        "shutdown": "zamknięty",
+        "force_off": "wyłączony wymuszenie",
+        "force_restart": "uruchomiony ponownie wymuszenie",
+        "fans": "wentylatory: {{profile}}",
+        "auto": "wentylatory na automacie"
+      },
+      "outcome": {
+        "denied": "niedozwolone",
+        "failed": "nieudane"
+      }
+    },
     "energy": {
       "title": "Liczniki energii",
       "resetServer": "Resetuj {{name}}",
@@ -591,6 +640,7 @@
       "servers": "Serwery",
       "security": "Bezpieczeństwo",
       "notifications": "Powiadomienia",
+      "integrations": "Integracje",
       "energy": "Energia",
       "appearance": "Wygląd",
       "system": "System",
@@ -601,6 +651,7 @@
       "securityOn": "Włączone",
       "securityOff": "Wyłączone",
       "notificationsDescription": "Otrzymuj zdarzenia krytyczne i ostrzeżenia w tej przeglądarce i w Telegramie.",
+      "integrationsDescription": "Home Assistant, skrypty i asystenci AI mogą odczytywać twoje serwery, a jeśli pozwolisz, także nimi sterować.",
       "energyDescription": "Ustaw walutę wyświetlania i zresetuj liczniki energii.",
       "energyCurrencyHint": "Używana do wyświetlania kosztów energii na pulpicie.",
       "appearanceDescription": "Wybierz motyw, język interfejsu oraz format daty i godziny.",

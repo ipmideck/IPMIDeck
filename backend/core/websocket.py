@@ -156,6 +156,15 @@ class WebSocketManager:
         self._last_fanpilot[server_id] = msg
         await self.broadcast(msg)
 
+    def last_known(self, server_id: str) -> dict[str, Any]:
+        """The last readings and power state of a server, as the browsers have them."""
+        sensors = self._last_sensor.get(server_id, {})
+        return {
+            "sensors": sensors.get("sensors", {}),
+            "read_at": sensors.get("timestamp"),
+            "power": self._last_power.get(server_id, {}).get("status"),
+        }
+
     def clear_server(self, server_id: str) -> None:
         """Drop cached state for a server (call when a server is deleted)."""
         self._last_sensor.pop(server_id, None)

@@ -520,6 +520,55 @@
         "power": "Allumage ou extinction inattendus"
       }
     },
+    "integrations": {
+      "enabled": "Laisser entrer d'autres systèmes",
+      "enabledHint": "Seulement avec une clé créée ici.",
+      "keys": "Clés",
+      "newKey": "Nouvelle clé",
+      "noKeys": "Créez-en une par système : vous pourrez la retirer à l'un sans toucher aux autres.",
+      "name": "Nom",
+      "may": "La lecture est toujours autorisée. Elle peut aussi :",
+      "allow": {
+        "power_on": "Allumer les serveurs",
+        "power_off": "Éteindre et redémarrer les serveurs",
+        "fans": "Choisir ce qui pilote les ventilateurs"
+      },
+      "can": {
+        "read": "lit",
+        "power_on": "allume",
+        "power_off": "éteint",
+        "fans": "change les ventilateurs"
+      },
+      "noServer": "aucun serveur",
+      "lastUsed": "Dernière utilisation : {{when}}",
+      "neverUsed": "Jamais utilisée",
+      "secret": "Copiez maintenant la clé de {{name}} : elle ne sera plus affichée.",
+      "deleteConfirm": "{{name}} cesse aussitôt de fonctionner.",
+      "connect": "Comment se connecter",
+      "address": "Adresse",
+      "lan": "Réseau local",
+      "system": "Système",
+      "otherMcp": "Autres IA",
+      "script": "Script",
+      "putYourKey": "Mettez l'une de vos clés à la place de {{word}}.",
+      "outside": "Depuis l'extérieur de votre réseau",
+      "outsideHint": "Utilisez un VPN comme Tailscale plutôt que d'ouvrir un port sur le routeur.",
+      "tailscaleOn": "Tailscale est actif. Cet ordinateur est {{address}}.",
+      "tailscaleServe": "Pour une adresse https sur votre réseau Tailscale, exécutez ceci sur l'ordinateur où tourne IPMIDeck :",
+      "log": "Dernières commandes",
+      "did": {
+        "on": "allumé",
+        "shutdown": "arrêté",
+        "force_off": "éteint de force",
+        "force_restart": "redémarré de force",
+        "fans": "ventilateurs sur {{profile}}",
+        "auto": "ventilateurs en automatique"
+      },
+      "outcome": {
+        "denied": "non autorisé",
+        "failed": "échec"
+      }
+    },
     "energy": {
       "title": "Compteurs d'énergie",
       "resetServer": "Réinitialiser {{name}}",
@@ -589,6 +638,7 @@
       "servers": "Serveurs",
       "security": "Sécurité",
       "notifications": "Notifications",
+      "integrations": "Intégrations",
       "energy": "Énergie",
       "appearance": "Apparence",
       "system": "Système",
@@ -599,6 +649,7 @@
       "securityOn": "Activé",
       "securityOff": "Désactivé",
       "notificationsDescription": "Recevez les événements critiques et les avertissements dans ce navigateur et sur Telegram.",
+      "integrationsDescription": "Home Assistant, des scripts et des assistants IA peuvent lire vos serveurs et, si vous l'autorisez, les commander.",
       "energyDescription": "Définissez la devise d'affichage et réinitialisez les compteurs d'énergie.",
       "energyCurrencyHint": "Utilisée pour afficher les coûts d'électricité sur le tableau de bord.",
       "appearanceDescription": "Choisissez le thème, la langue de l'interface et le format de date et d'heure.",

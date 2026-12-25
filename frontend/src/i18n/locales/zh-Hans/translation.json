@@ -519,6 +519,55 @@
         "power": "意外开机或关机"
       }
     },
+    "integrations": {
+      "enabled": "允许其他系统连接",
+      "enabledHint": "必须使用在此创建的密钥。",
+      "keys": "密钥",
+      "newKey": "新建密钥",
+      "noKeys": "为每个系统各建一个，这样可以单独撤销，不影响其他系统。",
+      "name": "名称",
+      "may": "始终允许读取。还可以：",
+      "allow": {
+        "power_on": "开启服务器",
+        "power_off": "关闭和重启服务器",
+        "fans": "选择由什么控制风扇"
+      },
+      "can": {
+        "read": "读取",
+        "power_on": "开机",
+        "power_off": "关机",
+        "fans": "更改风扇"
+      },
+      "noServer": "无服务器",
+      "lastUsed": "上次使用：{{when}}",
+      "neverUsed": "从未使用",
+      "secret": "请立即复制 {{name}} 的密钥，之后不会再显示。",
+      "deleteConfirm": "{{name}} 会立即停止工作。",
+      "connect": "连接方法",
+      "address": "地址",
+      "lan": "本地网络",
+      "system": "系统",
+      "otherMcp": "其他 AI",
+      "script": "脚本",
+      "putYourKey": "把 {{word}} 换成你的一个密钥。",
+      "outside": "从外部网络访问",
+      "outsideHint": "请使用 Tailscale 之类的 VPN，不要在路由器上开放端口。",
+      "tailscaleOn": "Tailscale 已启用。这台电脑是 {{address}}。",
+      "tailscaleServe": "要在 Tailscale 网络中使用 https 地址，请在运行 IPMIDeck 的电脑上执行：",
+      "log": "最近的命令",
+      "did": {
+        "on": "已开机",
+        "shutdown": "已关机",
+        "force_off": "已强制关机",
+        "force_restart": "已强制重启",
+        "fans": "风扇：{{profile}}",
+        "auto": "风扇恢复自动"
+      },
+      "outcome": {
+        "denied": "不允许",
+        "failed": "失败"
+      }
+    },
     "energy": {
       "title": "能耗计数器",
       "resetServer": "重置 {{name}}",
@@ -588,6 +637,7 @@
       "servers": "服务器",
       "security": "安全",
       "notifications": "通知",
+      "integrations": "集成",
       "energy": "能耗",
       "appearance": "外观",
       "system": "系统",
@@ -598,6 +648,7 @@
       "securityOn": "已启用",
       "securityOff": "已禁用",
       "notificationsDescription": "在此浏览器和 Telegram 中接收严重事件和警告。",
+      "integrationsDescription": "Home Assistant、脚本和 AI 助手可以读取你的服务器，经你允许还可以控制它们。",
       "energyDescription": "设置显示货币并重置能耗计数器。",
       "energyCurrencyHint": "用于在仪表板中显示电费。",
       "appearanceDescription": "选择主题、界面语言以及日期和时间格式。",

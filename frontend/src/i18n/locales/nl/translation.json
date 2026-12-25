@@ -520,6 +520,55 @@
         "power": "Onverwacht aan- of uitgezet"
       }
     },
+    "integrations": {
+      "enabled": "Andere systemen toelaten",
+      "enabledHint": "Alleen met een sleutel die je hier maakt.",
+      "keys": "Sleutels",
+      "newKey": "Nieuwe sleutel",
+      "noKeys": "Maak er een per systeem. Zo kun je er een intrekken zonder de andere te raken.",
+      "name": "Naam",
+      "may": "Lezen mag altijd. Daarnaast:",
+      "allow": {
+        "power_on": "Servers inschakelen",
+        "power_off": "Servers uitschakelen en herstarten",
+        "fans": "Kiezen wat de ventilatoren aanstuurt"
+      },
+      "can": {
+        "read": "leest",
+        "power_on": "schakelt in",
+        "power_off": "schakelt uit",
+        "fans": "wijzigt de ventilatoren"
+      },
+      "noServer": "geen server",
+      "lastUsed": "Laatst gebruikt: {{when}}",
+      "neverUsed": "Nooit gebruikt",
+      "secret": "Kopieer de sleutel van {{name}} nu. Hij wordt niet opnieuw getoond.",
+      "deleteConfirm": "{{name}} werkt meteen niet meer.",
+      "connect": "Verbinden",
+      "address": "Adres",
+      "lan": "Lokaal netwerk",
+      "system": "Systeem",
+      "otherMcp": "Andere AI",
+      "script": "Script",
+      "putYourKey": "Zet een van je sleutels op de plaats van {{word}}.",
+      "outside": "Van buiten je netwerk",
+      "outsideHint": "Gebruik een VPN zoals Tailscale in plaats van een poort op de router te openen.",
+      "tailscaleOn": "Tailscale is actief. Deze computer is {{address}}.",
+      "tailscaleServe": "Voor een https-adres in je Tailscale-netwerk voer je dit uit op de computer met IPMIDeck:",
+      "log": "Laatste opdrachten",
+      "did": {
+        "on": "ingeschakeld",
+        "shutdown": "afgesloten",
+        "force_off": "geforceerd uitgeschakeld",
+        "force_restart": "geforceerd herstart",
+        "fans": "ventilatoren op {{profile}}",
+        "auto": "ventilatoren weer automatisch"
+      },
+      "outcome": {
+        "denied": "niet toegestaan",
+        "failed": "mislukt"
+      }
+    },
     "energy": {
       "title": "Energiestanden",
       "resetServer": "{{name}} resetten",
@@ -589,6 +638,7 @@
       "servers": "Servers",
       "security": "Beveiliging",
       "notifications": "Meldingen",
+      "integrations": "Integraties",
       "energy": "Energie",
       "appearance": "Weergave",
       "system": "Systeem",
@@ -599,6 +649,7 @@
       "securityOn": "Ingeschakeld",
       "securityOff": "Uitgeschakeld",
       "notificationsDescription": "Ontvang kritieke gebeurtenissen en waarschuwingen in deze browser en via Telegram.",
+      "integrationsDescription": "Home Assistant, scripts en AI-assistenten kunnen je servers uitlezen en, als je dat toestaat, bedienen.",
       "energyDescription": "Stel de weergavevaluta in en stel de energietellers opnieuw in.",
       "energyCurrencyHint": "Wordt gebruikt om de elektriciteitskosten op het dashboard te tonen.",
       "appearanceDescription": "Kies het thema, de interfacetaal en de notatie van datum en tijd.",

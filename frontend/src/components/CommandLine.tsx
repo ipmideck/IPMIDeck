@@ -4,7 +4,7 @@ import { Check, Copy } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 
 /**
- * A command to run on the machine hosting IPMIDeck, selectable and with a copy button. The copy
+ * One or more lines to paste somewhere else, selectable and with a copy button. The copy
  * can still be refused by the browser, so the text itself stays selectable in one click.
  */
 export function CommandLine({ command }: { command: string }) {
@@ -22,8 +22,8 @@ export function CommandLine({ command }: { command: string }) {
   };
 
   return (
-    <div className="mt-2 flex items-center gap-1 rounded-md border border-border bg-background/60 py-1 pl-3 pr-1">
-      <code className="min-w-0 flex-1 select-all break-all font-mono text-xs text-foreground">
+    <div className="mt-2 flex items-start gap-1 rounded-md border border-border bg-background/60 py-1 pl-3 pr-1">
+      <code className="min-w-0 flex-1 select-all whitespace-pre-wrap [overflow-wrap:anywhere] py-1 font-mono text-xs text-foreground">
         {command}
       </code>
       <button

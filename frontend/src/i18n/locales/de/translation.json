@@ -520,6 +520,55 @@
         "power": "Unerwartetes Ein- oder Ausschalten"
       }
     },
+    "integrations": {
+      "enabled": "Andere Systeme zulassen",
+      "enabledHint": "Nur mit einem hier erstellten Schlüssel.",
+      "keys": "Schlüssel",
+      "newKey": "Neuer Schlüssel",
+      "noKeys": "Erstelle einen pro System. So kannst du ihn einem entziehen, ohne die anderen zu berühren.",
+      "name": "Name",
+      "may": "Lesen ist immer erlaubt. Zusätzlich:",
+      "allow": {
+        "power_on": "Server einschalten",
+        "power_off": "Server ausschalten und neu starten",
+        "fans": "Festlegen, was die Lüfter steuert"
+      },
+      "can": {
+        "read": "liest",
+        "power_on": "schaltet ein",
+        "power_off": "schaltet aus",
+        "fans": "ändert die Lüfter"
+      },
+      "noServer": "kein Server",
+      "lastUsed": "Zuletzt verwendet: {{when}}",
+      "neverUsed": "Nie verwendet",
+      "secret": "Kopiere den Schlüssel von {{name}} jetzt. Er wird nicht noch einmal angezeigt.",
+      "deleteConfirm": "{{name}} funktioniert sofort nicht mehr.",
+      "connect": "So verbindest du dich",
+      "address": "Adresse",
+      "lan": "Lokales Netz",
+      "system": "System",
+      "otherMcp": "Andere KI",
+      "script": "Skript",
+      "putYourKey": "Setze einen deiner Schlüssel an die Stelle von {{word}}.",
+      "outside": "Von außerhalb deines Netzes",
+      "outsideHint": "Nutze ein VPN wie Tailscale, statt einen Port am Router zu öffnen.",
+      "tailscaleOn": "Tailscale ist aktiv. Dieser Computer ist {{address}}.",
+      "tailscaleServe": "Für eine https-Adresse in deinem Tailscale-Netz führe dies auf dem Computer mit IPMIDeck aus:",
+      "log": "Letzte Befehle",
+      "did": {
+        "on": "eingeschaltet",
+        "shutdown": "heruntergefahren",
+        "force_off": "hart ausgeschaltet",
+        "force_restart": "hart neu gestartet",
+        "fans": "Lüfter auf {{profile}}",
+        "auto": "Lüfter wieder automatisch"
+      },
+      "outcome": {
+        "denied": "nicht erlaubt",
+        "failed": "fehlgeschlagen"
+      }
+    },
     "energy": {
       "title": "Energiezähler",
       "resetServer": "{{name}} zurücksetzen",
@@ -589,6 +638,7 @@
       "servers": "Server",
       "security": "Sicherheit",
       "notifications": "Benachrichtigungen",
+      "integrations": "Integrationen",
       "energy": "Energie",
       "appearance": "Darstellung",
       "system": "System",
@@ -599,6 +649,7 @@
       "securityOn": "Aktiviert",
       "securityOff": "Deaktiviert",
       "notificationsDescription": "Warnungen und kritische Ereignisse in diesem Browser und über Telegram erhalten.",
+      "integrationsDescription": "Home Assistant, Skripte und KI-Assistenten können deine Server auslesen und, wenn du es erlaubst, steuern.",
       "energyDescription": "Anzeigewährung festlegen und Energiezähler zurücksetzen.",
       "energyCurrencyHint": "Wird zur Anzeige der Stromkosten im Dashboard verwendet.",
       "appearanceDescription": "Wähle das Design, die Oberflächensprache und das Format für Datum und Uhrzeit.",

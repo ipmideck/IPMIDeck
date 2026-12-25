@@ -13,6 +13,7 @@ import { SectionRail, SECTIONS } from "@/pages/settings/SectionRail";
 import { SECTION_IDS, type SettingsSectionId } from "@/pages/settings/types";
 import { ServersSection } from "@/pages/settings/ServersSection";
 import { SecuritySection } from "@/pages/settings/SecuritySection";
+import { IntegrationsSection } from "@/pages/settings/IntegrationsSection";
 import { NotificationsSection } from "@/pages/settings/NotificationsSection";
 import { EnergySection } from "@/pages/settings/EnergySection";
 import { AppearanceSection } from "@/pages/settings/AppearanceSection";
@@ -130,6 +131,7 @@ export default function SettingsPage() {
       case "servers": return <ServersSection headingRef={headingRef} />;
       case "security": return <SecuritySection headingRef={headingRef} />;
       case "notifications": return <NotificationsSection headingRef={headingRef} />;
+      case "integrations": return <IntegrationsSection headingRef={headingRef} />;
       case "energy": return <EnergySection headingRef={headingRef} />;
       case "appearance": return <AppearanceSection headingRef={headingRef} />;
       case "system": return <SystemSection headingRef={headingRef} />;

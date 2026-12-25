@@ -67,17 +67,16 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
 - **Telegram notifications.** Add your bot in **Settings → Notifications** and choose what to hear
   about: temperatures, fans, silent servers, new log entries, power changes. One message when a
   problem starts and one when it ends. Off until you set it up.
-- **Update checks, on by default, and a Check now button.** At start-up and once a day IPMIDeck
-  asks whether a newer version exists, sending only its name and version; nothing is downloaded.
-  Check now and the console `[g]` key ask on demand. Turn it off in **Settings → About → Updates**
-  or `updates.enabled: false`.
+- **Home Assistant, scripts and AI assistants can use your servers (MCP).** In **Settings →
+  Integrations**, make a key for each: it reads state, sensors and events and, if you allow it,
+  turns servers on or off and picks a fan profile. Off until you turn it on. Works over a VPN
+  such as Tailscale.
+- **Update checks, on by default, and updates installed from the web UI.** Once a day IPMIDeck
+  asks whether a newer version exists, sending only its name and version. An Upgrade button backs
+  up the data and installs it; Docker needs Watchtower. Turn it off with `updates.enabled: false`.
 - **ipmitool can be installed from the web UI.** The missing-ipmitool notice has an Install
   button: it runs the package manager when `ipmi.auto_install_ipmitool` is on and IPMIDeck is
   privileged. On Windows it unpacks Dell's ipmitool.exe into the data folder, with no admin rights.
-- **Updates can be installed from the web UI.** A notice and an Upgrade button open the new
-  version's notes with a Download and install button. It backs up the data, updates pip, pipx and
-  uv installs and restarts; Docker goes through Watchtower when set up. Otherwise it shows the
-  command.
 - **Dates and times can follow your own time zone and format.** Under **Settings → Appearance →
   Date and time**, pick an IANA time zone, a 24- or 12-hour clock, seconds, and ISO `YYYY-MM-DD`
   dates, whatever the interface language or the container's `TZ`. Nothing changes until you do.

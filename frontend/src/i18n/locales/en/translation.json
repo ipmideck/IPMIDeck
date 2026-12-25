@@ -520,6 +520,55 @@
         "power": "Unexpected power on or off"
       }
     },
+    "integrations": {
+      "enabled": "Let other systems in",
+      "enabledHint": "Only with a key made here.",
+      "keys": "Keys",
+      "newKey": "New key",
+      "noKeys": "Make one for each system, so you can take it back from one without touching the others.",
+      "name": "Name",
+      "may": "Reading is always allowed. It can also:",
+      "allow": {
+        "power_on": "Turn servers on",
+        "power_off": "Turn servers off and restart them",
+        "fans": "Choose what drives the fans"
+      },
+      "can": {
+        "read": "reads",
+        "power_on": "turns on",
+        "power_off": "turns off",
+        "fans": "changes the fans"
+      },
+      "noServer": "no server",
+      "lastUsed": "Last used {{when}}",
+      "neverUsed": "Never used",
+      "secret": "Copy the key of {{name}} now: it is not shown again.",
+      "deleteConfirm": "{{name}} stops working at once.",
+      "connect": "How to connect",
+      "address": "Address",
+      "lan": "Local network",
+      "system": "System",
+      "otherMcp": "Other AI",
+      "script": "Script",
+      "putYourKey": "Put one of your keys in place of {{word}}.",
+      "outside": "From outside your network",
+      "outsideHint": "Use a VPN such as Tailscale instead of opening a port on the router.",
+      "tailscaleOn": "Tailscale is on. This computer is {{address}}.",
+      "tailscaleServe": "For an https address on your Tailscale network, run this on the computer with IPMIDeck:",
+      "log": "Last commands",
+      "did": {
+        "on": "turned on",
+        "shutdown": "shut down",
+        "force_off": "turned off by force",
+        "force_restart": "restarted by force",
+        "fans": "fans to {{profile}}",
+        "auto": "fans back to automatic"
+      },
+      "outcome": {
+        "denied": "not allowed",
+        "failed": "failed"
+      }
+    },
     "energy": {
       "title": "Energy Counters",
       "resetServer": "Reset {{name}}",
@@ -589,6 +638,7 @@
       "servers": "Servers",
       "security": "Security",
       "notifications": "Notifications",
+      "integrations": "Integrations",
       "energy": "Energy",
       "appearance": "Appearance",
       "system": "System",
@@ -599,6 +649,7 @@
       "securityOn": "Enabled",
       "securityOff": "Disabled",
       "notificationsDescription": "Get alerts for critical and warning events in this browser and on Telegram.",
+      "integrationsDescription": "Home Assistant, scripts and AI assistants can read your servers, and command them if you allow it.",
       "energyDescription": "Set the display currency and reset energy counters.",
       "energyCurrencyHint": "Used to display electricity costs across the dashboard.",
       "appearanceDescription": "Choose the theme, interface language, and date and time format.",

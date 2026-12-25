@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Server as ServerIcon, Shield, Bell, Zap, Palette, HardDrive, Boxes, Info } from "lucide-react";
+import { Server as ServerIcon, Shield, Bell, Plug, Zap, Palette, HardDrive, Boxes, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SectionDef, SettingsSectionId } from "./types";
 
@@ -8,6 +8,7 @@ export const SECTIONS: SectionDef[] = [
   { id: "servers", icon: ServerIcon, labelKey: "settings.sections.servers" },
   { id: "security", icon: Shield, labelKey: "settings.sections.security" },
   { id: "notifications", icon: Bell, labelKey: "settings.sections.notifications" },
+  { id: "integrations", icon: Plug, labelKey: "settings.sections.integrations" },
   { id: "energy", icon: Zap, labelKey: "settings.sections.energy" },
   { id: "appearance", icon: Palette, labelKey: "settings.sections.appearance" },
   { id: "system", icon: HardDrive, labelKey: "settings.sections.system" },

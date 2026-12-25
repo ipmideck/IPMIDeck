@@ -520,6 +520,55 @@
         "power": "Ligar ou desligar inesperado"
       }
     },
+    "integrations": {
+      "enabled": "Deixar entrar outros sistemas",
+      "enabledHint": "Só com uma chave criada aqui.",
+      "keys": "Chaves",
+      "newKey": "Nova chave",
+      "noKeys": "Cria uma para cada sistema: assim podes retirá-la a um sem mexer nos outros.",
+      "name": "Nome",
+      "may": "Ler é sempre permitido. Também pode:",
+      "allow": {
+        "power_on": "Ligar os servidores",
+        "power_off": "Desligar e reiniciar os servidores",
+        "fans": "Escolher quem controla as ventoinhas"
+      },
+      "can": {
+        "read": "lê",
+        "power_on": "liga",
+        "power_off": "desliga",
+        "fans": "muda as ventoinhas"
+      },
+      "noServer": "nenhum servidor",
+      "lastUsed": "Última utilização: {{when}}",
+      "neverUsed": "Nunca usada",
+      "secret": "Copia agora a chave de {{name}}: não volta a ser mostrada.",
+      "deleteConfirm": "{{name}} deixa logo de funcionar.",
+      "connect": "Como ligar",
+      "address": "Endereço",
+      "lan": "Rede local",
+      "system": "Sistema",
+      "otherMcp": "Outras IA",
+      "script": "Script",
+      "putYourKey": "Põe uma das tuas chaves no lugar de {{word}}.",
+      "outside": "De fora da tua rede",
+      "outsideHint": "Usa uma VPN como o Tailscale em vez de abrir uma porta no router.",
+      "tailscaleOn": "O Tailscale está ativo. Este computador é {{address}}.",
+      "tailscaleServe": "Para teres um endereço https na tua rede Tailscale, executa isto no computador com o IPMIDeck:",
+      "log": "Últimos comandos",
+      "did": {
+        "on": "ligado",
+        "shutdown": "desligado",
+        "force_off": "desligado à força",
+        "force_restart": "reiniciado à força",
+        "fans": "ventoinhas em {{profile}}",
+        "auto": "ventoinhas em automático"
+      },
+      "outcome": {
+        "denied": "não permitido",
+        "failed": "falhou"
+      }
+    },
     "energy": {
       "title": "Contadores de energia",
       "resetServer": "Redefinir {{name}}",
@@ -589,6 +638,7 @@
       "servers": "Servidores",
       "security": "Segurança",
       "notifications": "Notificações",
+      "integrations": "Integrações",
       "energy": "Energia",
       "appearance": "Aparência",
       "system": "Sistema",
@@ -599,6 +649,7 @@
       "securityOn": "Ativada",
       "securityOff": "Desativada",
       "notificationsDescription": "Receba os eventos críticos e os avisos neste navegador e no Telegram.",
+      "integrationsDescription": "O Home Assistant, scripts e assistentes de IA podem ler os teus servidores e, se deixares, comandá-los.",
       "energyDescription": "Defina a moeda a apresentar e redefina os contadores de energia.",
       "energyCurrencyHint": "Usada para mostrar os custos de eletricidade no painel.",
       "appearanceDescription": "Escolha o tema, o idioma da interface e o formato de data e hora.",

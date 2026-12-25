@@ -519,6 +519,55 @@
         "power": "예상치 못한 전원 켜짐·꺼짐"
       }
     },
+    "integrations": {
+      "enabled": "다른 시스템 연결 허용",
+      "enabledHint": "여기에서 만든 키가 있어야 합니다.",
+      "keys": "키",
+      "newKey": "새 키",
+      "noKeys": "시스템마다 하나씩 만들면 다른 시스템에 영향 없이 하나만 취소할 수 있습니다.",
+      "name": "이름",
+      "may": "읽기는 항상 허용됩니다. 추가 권한:",
+      "allow": {
+        "power_on": "서버 켜기",
+        "power_off": "서버 끄기 및 다시 시작",
+        "fans": "팬 제어 방식 선택"
+      },
+      "can": {
+        "read": "읽기",
+        "power_on": "켜기",
+        "power_off": "끄기",
+        "fans": "팬 변경"
+      },
+      "noServer": "서버 없음",
+      "lastUsed": "마지막 사용: {{when}}",
+      "neverUsed": "사용한 적 없음",
+      "secret": "지금 {{name}} 키를 복사하세요. 다시 표시되지 않습니다.",
+      "deleteConfirm": "{{name}} 키는 바로 작동을 멈춥니다.",
+      "connect": "연결 방법",
+      "address": "주소",
+      "lan": "로컬 네트워크",
+      "system": "시스템",
+      "otherMcp": "다른 AI",
+      "script": "스크립트",
+      "putYourKey": "{{word}} 자리에 내 키를 넣으세요.",
+      "outside": "외부 네트워크에서",
+      "outsideHint": "공유기의 포트를 여는 대신 Tailscale 같은 VPN을 사용하세요.",
+      "tailscaleOn": "Tailscale이 켜져 있습니다. 이 컴퓨터는 {{address}}입니다.",
+      "tailscaleServe": "Tailscale 네트워크에서 https 주소를 쓰려면 IPMIDeck이 있는 컴퓨터에서 실행하세요:",
+      "log": "최근 명령",
+      "did": {
+        "on": "켜짐",
+        "shutdown": "종료됨",
+        "force_off": "강제로 꺼짐",
+        "force_restart": "강제로 다시 시작됨",
+        "fans": "팬: {{profile}}",
+        "auto": "팬: 자동"
+      },
+      "outcome": {
+        "denied": "허용되지 않음",
+        "failed": "실패"
+      }
+    },
     "energy": {
       "title": "에너지 카운터",
       "resetServer": "{{name}} 재설정",
@@ -588,6 +637,7 @@
       "servers": "서버",
       "security": "보안",
       "notifications": "알림",
+      "integrations": "연동",
       "energy": "에너지",
       "appearance": "모양",
       "system": "시스템",
@@ -598,6 +648,7 @@
       "securityOn": "사용",
       "securityOff": "사용 안 함",
       "notificationsDescription": "심각한 이벤트와 경고를 이 브라우저와 Telegram에서 받습니다.",
+      "integrationsDescription": "Home Assistant, 스크립트, AI 도우미가 서버 상태를 읽고, 허용하면 제어도 할 수 있습니다.",
       "energyDescription": "표시 통화를 설정하고 에너지 카운터를 재설정합니다.",
       "energyCurrencyHint": "대시보드에서 전기 요금을 표시하는 데 사용됩니다.",
       "appearanceDescription": "테마, 인터페이스 언어, 날짜 및 시간 형식을 선택합니다.",

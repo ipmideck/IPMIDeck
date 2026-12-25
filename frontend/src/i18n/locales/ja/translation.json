@@ -519,6 +519,55 @@
         "power": "予期しない電源オン・オフ"
       }
     },
+    "integrations": {
+      "enabled": "ほかのシステムの接続を許可",
+      "enabledHint": "ここで作成したキーが必要です。",
+      "keys": "キー",
+      "newKey": "新しいキー",
+      "noKeys": "システムごとに作成すると、ほかに影響なく1つだけ取り消せます。",
+      "name": "名前",
+      "may": "読み取りは常に許可されます。追加の許可:",
+      "allow": {
+        "power_on": "サーバーの電源を入れる",
+        "power_off": "サーバーの電源を切る・再起動する",
+        "fans": "ファンの制御方法を選ぶ"
+      },
+      "can": {
+        "read": "読み取り",
+        "power_on": "電源オン",
+        "power_off": "電源オフ",
+        "fans": "ファンの変更"
+      },
+      "noServer": "サーバーなし",
+      "lastUsed": "最終使用: {{when}}",
+      "neverUsed": "未使用",
+      "secret": "{{name}} のキーを今コピーしてください。もう一度表示することはできません。",
+      "deleteConfirm": "{{name}} はすぐに使えなくなります。",
+      "connect": "接続方法",
+      "address": "アドレス",
+      "lan": "ローカルネットワーク",
+      "system": "システム",
+      "otherMcp": "ほかのAI",
+      "script": "スクリプト",
+      "putYourKey": "{{word}} の部分を自分のキーに置き換えてください。",
+      "outside": "外部のネットワークから",
+      "outsideHint": "ルーターのポートを開かず、TailscaleなどのVPNを使ってください。",
+      "tailscaleOn": "Tailscaleは有効です。このコンピューターは {{address}} です。",
+      "tailscaleServe": "Tailscaleネットワークでhttpsのアドレスを使うには、IPMIDeckのあるコンピューターで実行してください:",
+      "log": "最近のコマンド",
+      "did": {
+        "on": "電源オン",
+        "shutdown": "シャットダウン",
+        "force_off": "強制電源オフ",
+        "force_restart": "強制再起動",
+        "fans": "ファン: {{profile}}",
+        "auto": "ファン: 自動"
+      },
+      "outcome": {
+        "denied": "許可なし",
+        "failed": "失敗"
+      }
+    },
     "energy": {
       "title": "エネルギーカウンター",
       "resetServer": "{{name}} をリセット",
@@ -588,6 +637,7 @@
       "servers": "サーバー",
       "security": "セキュリティ",
       "notifications": "通知",
+      "integrations": "連携",
       "energy": "電力",
       "appearance": "外観",
       "system": "システム",
@@ -598,6 +648,7 @@
       "securityOn": "有効",
       "securityOff": "無効",
       "notificationsDescription": "重大なイベントと警告を、このブラウザーと Telegram で受け取ります。",
+      "integrationsDescription": "Home Assistant、スクリプト、AIアシスタントがサーバーの状態を読み取り、許可すれば操作もできます。",
       "energyDescription": "表示通貨を設定し、電力カウンターをリセットします。",
       "energyCurrencyHint": "ダッシュボードで電気料金を表示するために使用します。",
       "appearanceDescription": "テーマ、インターフェース言語、日付と時刻の形式を選択します。",

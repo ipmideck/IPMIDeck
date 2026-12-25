@@ -814,9 +814,13 @@ from backend.api.server_routes import router as server_router
 from backend.api.system_routes import router as system_router
 from backend.api.dashboard_routes import router as dashboard_router
 from backend.api.module_routes import router as module_router
+from backend.api.integration_routes import router as integration_router
 from backend.api.notification_routes import router as notification_router
 from backend.api.update_routes import network_router as update_network_router
 from backend.api.update_routes import router as update_router
+from backend.integrations.mcp import router as mcp_router
+from backend.integrations.rest import refused, router as rest_router
+from backend.integrations.servers import Refused
 
 app.include_router(auth_router, prefix="/api/auth", tags=["Auth"])
 app.include_router(server_router, prefix="/api/servers", tags=["Servers"], dependencies=[Depends(require_auth)])
@@ -824,6 +828,11 @@ app.include_router(system_router, prefix="/api", tags=["System"])
 app.include_router(dashboard_router, prefix="/api/dashboard", tags=["Dashboard"], dependencies=[Depends(require_auth)])
 app.include_router(module_router, prefix="/api/admin/modules", tags=["Modules"], dependencies=[Depends(require_auth)])
 app.include_router(notification_router, prefix="/api/notifications", tags=["Notifications"], dependencies=[Depends(require_auth)])
+app.include_router(integration_router, prefix="/api/integrations", tags=["Integrations"], dependencies=[Depends(require_auth)])
+# For other systems. Each route asks for a key instead of the login, which does not count here.
+app.include_router(rest_router, prefix="/api/v1", tags=["For other systems"])
+app.include_router(mcp_router, tags=["For other systems"])
+app.add_exception_handler(Refused, refused)
 # Version history and cached state only — neither route can reach the network, so both are
 # available unconditionally. The routes that CAN open a socket are registered in lifespan, and
 # only when the configuration allows it.
@@ -913,7 +922,8 @@ def _mount_spa(app: FastAPI) -> None:
 
         # Reject unmatched /api/* paths so disabled modules return 404 (not SPA).
         # MUST stay first: this is the FIX-04 disabled-module contract.
-        if full_path.startswith("api/"):
+        # Programs look for documents under .well-known/ and would take the page for one.
+        if full_path.startswith(("api/", ".well-known/")):
             raise HTTPException(status_code=404, detail="Not found")
 
         # Try to serve the exact file first (favicon.svg, etc.), but only when
@@ -1680,4 +1690,8 @@ def _rotate_session_secret():
 
 
 if __name__ == "__main__":
-    cli()
+    # The server imports this file again as backend.main. Start from that copy, or what cli() leaves
+    # on the app (the address and port it listens on) stays on one nobody serves.
+    from backend import main as served
+
+    served.cli()

@@ -1,1 +1,0 @@
-import{Ht as e}from"./index-BJe3T2Vx.js";var t=e(`chevron-down`,[[`path`,{d:`m6 9 6 6 6-6`,key:`qrunsl`}]]);export{t};

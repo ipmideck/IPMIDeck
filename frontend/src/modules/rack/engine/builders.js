@@ -911,7 +911,6 @@ export const BUILD = {
         0.6 + r() * 1.4,
         0.7,
       );
-    chipQ;
     for (const x of [168, 236, 300]) {
       k.box("chip", x, H - 9.5, T, 7, 7, 1.2, 0.2, 0);
     }
