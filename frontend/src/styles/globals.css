@@ -5,7 +5,10 @@
 @theme {
   --radius: 0.5rem;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  /* Fonts by name, never `monospace`: browsers pick a different one for each language, and on
+     Windows the numbers came out in Courier New in Russian and in SimSun in Chinese. The words
+     these fonts lack (Chinese, Japanese, Korean) look like the rest of the page. */
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, Consolas, Menlo, "DejaVu Sans Mono", "Liberation Mono", "Droid Sans Mono", sans-serif;
 
   /* Small text scale. 12px is the floor: labels, badges and chart axes use text-2xs, controls
    * and secondary copy use text-xs (13px). Nothing in the interface goes below text-2xs. */

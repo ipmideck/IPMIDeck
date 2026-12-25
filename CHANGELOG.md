@@ -96,6 +96,7 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
 - **The interface is easier to read, and to use by touch or keyboard.** Text and buttons are
   larger, and deleting asks first. FanPilot fits one screen, shows what each profile would do now,
   and starts a new one from a curve you pick. The side menu lists your servers by their front.
+  Numbers use one font in every language.
 - **The command palette's actions do something.** In Ctrl+K, power on, power off, power cycle and
   the built-in fan profiles now act on the current server, whose name is shown. Power off is a
   clean shutdown, and it and the power cycle ask first.
