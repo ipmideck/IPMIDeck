@@ -15,7 +15,8 @@
     "refresh": "Aggiorna",
     "reset": "Reimposta",
     "done": "Fatto",
-    "retry": "Riprova"
+    "retry": "Riprova",
+    "about": "Informazioni su {{name}}"
   },
   "language": {
     "label": "Lingua"
@@ -38,6 +39,7 @@
   "header": {
     "logout": "Esci",
     "logoutAria": "Disconnetti",
+    "logoutFailed": "Non sei uscito: IPMIDeck non risponde. Riprova quando torna attivo.",
     "switchServer": "Cambia server",
     "backendDisconnected": "Backend disconnesso",
     "live": "Live",
@@ -47,9 +49,10 @@
   "sidebar": {
     "platform": "Piattaforma",
     "system": "Sistema",
-    "noServer": "Nessun server",
     "noServersConfigured": "Nessun server configurato",
-    "manageServers": "Gestisci server"
+    "manageServers": "Gestisci server",
+    "moreServers_one": "{{count}} altro server",
+    "moreServers_other": "Altri {{count}} server"
   },
   "banner": {
     "demoText": "In esecuzione in modalità demo — nessun hardware reale collegato",
@@ -199,6 +202,7 @@
       "applied_unverified": "Inviato, non confermato dai giri delle ventole",
       "rejected": "Rifiutato dal BMC",
       "failsafe_rejected": "Modalità di sicurezza rifiutata dal BMC",
+      "failsafe_not_applied": "Modalità di sicurezza non ancora applicata: il BMC non risponde",
       "failsafe_auto": "Modalità di sicurezza: ventole restituite al BMC",
       "failsafe_fixed": "Modalità di sicurezza: ventole fisse al {{speed}}%"
     }
@@ -478,12 +482,43 @@
     },
     "alerting": {
       "enableNotifications": "Abilita le notifiche del browser",
-      "enableNotificationsHint": "Avvisa quando questa scheda è in secondo piano. Richiede il permesso del browser.",
+      "enableNotificationsHint": "Quando questa scheda è in secondo piano.",
       "permissionGranted": "Permesso del browser: concesso",
       "permissionDenied": "Permesso del browser: negato. Modifica nelle impostazioni del browser.",
       "permissionPending": "Permesso del browser: non ancora richiesto",
-      "permissionUnsupported": "Il browser non supporta le notifiche",
-      "severityFilter": "Solo gli eventi critici e di avviso compaiono come toast/notifiche. Gli eventi informativi restano nel Registro Eventi."
+      "permissionUnsupported": "Il browser non supporta le notifiche"
+    },
+    "telegram": {
+      "description": "Un messaggio su Telegram per problemi o avvertimenti.",
+      "token": "Token del bot",
+      "tokenHint": "Scrivi /newbot a <a>@BotFather</a> e incolla qui il token.",
+      "chat": "Chat",
+      "chatHint": "Scrivi un messaggio a <a>@{{bot}}</a>, poi premi il pulsante.",
+      "findChat": "Trova la mia chat",
+      "whichChat": "Scegli la tua chat",
+      "chatNumber": "Oppure il numero della chat",
+      "enabled": "Invia le notifiche",
+      "destination": "@{{bot}} scrive a {{chat}}",
+      "test": "Manda un messaggio di prova",
+      "testSent": "Inviato: guarda su Telegram",
+      "changeChat": "Cambia chat",
+      "changeToken": "Cambia token",
+      "remove": "Rimuovi",
+      "removeConfirm": "Cancella il token, la chat e queste scelte. Il bot resta su Telegram.",
+      "what": "Di cosa avvisarmi",
+      "warnings": "Anche gli avvisi, non solo i problemi critici",
+      "servers": "Quali server",
+      "allServers": "Tutti i server",
+      "lastFailed": "L'ultimo messaggio non è partito. {{reason}}",
+      "requestFailed": "IPMIDeck non ha risposto. Riprova.",
+      "kinds": {
+        "temperature": "Temperature troppo alte",
+        "sensors": "Ventole, tensioni e consumi fuori limite",
+        "connection": "Server che non risponde",
+        "fans": "FanPilot al limite o fermo",
+        "events": "Nuove voci nel registro eventi",
+        "power": "Accensioni e spegnimenti imprevisti"
+      }
     },
     "energy": {
       "title": "Contatori energia",
@@ -563,7 +598,7 @@
       "securityDescription": "Stabilisci se IPMIDeck richiede l'accesso.",
       "securityOn": "Attiva",
       "securityOff": "Disattivata",
-      "notificationsDescription": "Ricevi avvisi del browser per eventi critici e di avvertimento.",
+      "notificationsDescription": "Ricevi gli eventi critici e gli avvisi in questo browser e su Telegram.",
       "energyDescription": "Imposta la valuta di visualizzazione e azzera i contatori di energia.",
       "energyCurrencyHint": "Usata per mostrare i costi dell'elettricità nella dashboard.",
       "appearanceDescription": "Scegli il tema, la lingua dell'interfaccia e il formato di data e ora.",
@@ -770,17 +805,9 @@
     "title": "FanPilot",
     "profiles": "Profili",
     "createProfile": "Crea profilo",
-    "backendDisconnected": "Backend disconnesso",
-    "profileNamePlaceholder": "Nome profilo...",
-    "create": "Crea",
-    "cancel": "Annulla",
     "active": "Attivo",
-    "noProfilesHint": "Nessun profilo trovato. Il backend potrebbe essere ancora in caricamento.",
     "editorHint": "Clicca per aggiungere un punto e trascina per spostarlo. Per toglierlo usa la × sotto il grafico o il tasto destro.",
-    "moreCount_one": "+ {{count}} altro",
-    "moreCount_other": "+ altri {{count}}",
     "collapse": "Comprimi",
-    "profileSettings": "Impostazioni profilo",
     "sourceSensors": "Sensori sorgente",
     "sourceSensorsHint": "Seleziona da 1 a {{max}} sensori. La soglia di sicurezza controlla sempre il più caldo.",
     "sensorMode": "Combina le letture",
@@ -803,9 +830,6 @@
     "loadingProfilesDescription": "Recupero dei profili ventola dal server.",
     "noProfilesTitle": "Ancora nessun profilo ventola",
     "noProfilesDescription": "Crea un profilo per definire una curva ventola personalizzata per questo server.",
-    "createProfileCta": "Crea profilo",
-    "selectProfileTitle": "Seleziona un profilo",
-    "selectProfileDescription": "Scegli un profilo dal pannello sinistro per visualizzare e modificare la sua curva ventola.",
     "noServerTitle": "Nessun server selezionato",
     "noServerDescription": "Seleziona un server dalla barra laterale per gestire profili e curve delle ventole.",
     "fanMode": "Modalità ventola",
@@ -893,7 +917,13 @@
     "detectingTest": "Provo il comando {{number}}: la ventola che accelera è la sua.",
     "detectingEnd": "Finito: restituisco le ventole al server.",
     "oneFan": "Questo server comunica una sola ventola, quindi non c'è niente da riconoscere: ogni comando muove tutte le ventole montate.",
-    "follows": "Segue {{names}} · isteresi {{hysteresis}} °C · limite {{limit}} °C"
+    "follows": "Segue {{names}} · isteresi {{hysteresis}} °C · limite {{limit}} °C",
+    "newProfile": "Nuovo profilo",
+    "profileName": "Nome",
+    "startFrom": "Parti da questa curva",
+    "nowGives": "Adesso, con {{temp}} °C, le ventole andrebbero al {{speed}}%.",
+    "editCurve": "Modifica la curva di {{name}}",
+    "viewCurve": "Curva: {{name}}"
   },
   "shortcuts": {
     "title": "Scorciatoie da tastiera",
@@ -927,7 +957,19 @@
   "alert": {
     "criticalTitle": "IPMIDeck — Evento critico",
     "warningTitle": "IPMIDeck — Avviso",
-    "fanpilotRecovered": "FanPilot ha ripristinato BMC-auto su {{name}} (server offline)"
+    "fanpilotRecovered": "FanPilot ha ripristinato BMC-auto su {{name}} (server offline)",
+    "text": {
+      "too_hot": "{{value}} °C, il limite è {{limit}} °C",
+      "curve_empty": "La curva di \"{{profile}}\" non ha punti: ventole al 100% finché non la correggi.",
+      "curve_unreadable": "La curva di \"{{profile}}\" non si riesce a leggere: ventole al 100% finché non la correggi.",
+      "write_rejected": "Il server ha rifiutato il comando delle ventole: è attiva la modalità di sicurezza.",
+      "source_missing": "Questa temperatura non c'è più: è attiva la modalità di sicurezza.",
+      "sensor_garbage": "Valore impossibile ({{value}} °C): è attiva la modalità di sicurezza.",
+      "fan_groups_unusable": "I gruppi di ventole non corrispondono più a questo server: è attiva la modalità di sicurezza.",
+      "fans_not_returned": "Dopo il riconoscimento non è stato possibile restituire le ventole al server. Imposta di nuovo la modalità.",
+      "resume_rejected": "Il server ha rifiutato la velocità fissa delle ventole al riavvio di IPMIDeck.",
+      "monitoring_only": "Su questo server IPMIDeck può solo leggere le ventole. Se il produttore è sbagliato, cambialo nelle impostazioni."
+    }
   },
   "vendors": {
     "dell": "Dell",
@@ -943,7 +985,7 @@
     "monitoringOnly": "Solo monitoraggio"
   },
   "updates": {
-    "unreleased": "Non rilasciato",
+    "unreleased": "Non rilasciata",
     "installed": "Installata",
     "securityRelease": "Sicurezza",
     "changelogTitle": "Cosa è cambiato",
@@ -954,7 +996,7 @@
     "viewRelease": "Note di rilascio",
     "viewAllReleases": "Tutte le release",
     "updateAvailable": "È disponibile la versione {{version}}",
-    "securityUpdateAvailable": "La versione {{version}} è un rilascio di sicurezza",
+    "securityUpdateAvailable": "La versione {{version}} è una release di sicurezza",
     "new": "nuova",
     "openChangelog": "Apri lo storico delle versioni",
     "openChangelogFor": "Versione {{version}} — apri lo storico delle versioni",
@@ -1022,21 +1064,39 @@
     "power": "Alimentazione",
     "exhaust": "Aria in uscita",
     "selectAll": "Seleziona tutte",
-    "selectNone": "Deseleziona tutte",
     "backToAuto": "Torna ad automatico",
     "noFanControl": "IPMIDeck non può regolare le ventole di questo server.",
     "oneSpeed": "Questo server dà a tutte le ventole la stessa velocità.",
-    "pickFans": "Scegli le ventole da regolare, qui o nel disegno.",
+    "pickFans": "Clicca una o più ventole, qui o nel disegno: quelle scelte insieme diventano un gruppo.",
     "allFans": "Tutte le ventole",
     "otherFans": "Altre ventole",
     "otherFansHint": "Il controllo automatico del server vale solo per tutte le ventole insieme: scegli cosa fanno queste.",
-    "pickProcessor": "Clicca un processore nel disegno per far seguire a queste ventole la sua temperatura.",
+    "pickProcessor": "Clicca nel disegno un processore, l'aria in ingresso o quella in uscita per far seguire a queste ventole la sua temperatura.",
+    "recogniseFirst": "Per muovere solo queste ventole, l'app deve prima riconoscerle: uno o due minuti, una volta sola. Le sentirai cambiare velocità.",
+    "setTogether": "Regola tutte insieme",
+    "createGroup": "Crea gruppo",
+    "speed": "Velocità",
+    "followTemperature": "Segui una temperatura",
+    "profile": "Profilo",
+    "limits": "Isteresi {{hysteresis}} °C · limite {{limit}} °C",
+    "editGroup": "Modifica {{name}}",
+    "saveChanges": "Salva modifiche",
+    "newInstead": "Crea un nuovo gruppo",
+    "nameTaken": "C'è già un gruppo con questo nome.",
+    "pickSome": "Scegli almeno una ventola.",
+    "groupsGone": "Senza più ventole, quindi eliminati: {{names}}",
+    "comeBack": "Tornano attivi insieme: {{names}}",
+    "deleteGroup": "Elimina gruppo",
+    "deleteGroupConfirm": "Eliminare {{name}}? Le sue ventole passano ad {{others}}.",
+    "autoConfirm": "Il server torna a regolare le ventole da solo.",
+    "autoKeeps": "I tuoi gruppi restano salvati: puoi riattivarli da qui.",
+    "savedGroups": "Gruppi salvati, non attivi",
+    "turnOn": "Riattiva",
+    "showPicture": "Mostra il disegno",
+    "recogniseHow": "Le tiene tutte al 30% e le porta al 50% una alla volta, per capire quale comando muove quale ventola. Poi tornano a fare quello che facevano.",
     "pickFansFor": "Ora scegli le ventole che devono seguire {{name}}.",
     "drawing": "Modello del server",
-    "drawingAuto": "Automatico",
-    "drawingRead": "Automatico, letto dal server",
     "drawingOther": "Un altro server, non in elenco",
-    "serverType": "Tipo",
     "tower": "Tower",
     "modelName": "Nome del modello",
     "drawingNotSaved": "Non è stato possibile salvare il modello del server.",
@@ -1067,6 +1127,19 @@
       "serial": "Porta seriale",
       "video": "Porta video",
       "mainboard": "Scheda madre"
+    },
+    "pick": {
+      "title": "Che server è?",
+      "hint": "Scegli quello con lo stesso frontale. La mascherina davanti è tolta, così si vede com'è fatto.",
+      "search": "Cerca un modello",
+      "all": "Tutti",
+      "auto": "Riconoscilo da solo",
+      "autoHint": "Il nome arriva dal server quando risponde.",
+      "recognised": "riconosciuto da solo",
+      "other": "Non è in elenco? Scegli quanto è alto",
+      "none": "Nessun modello con questo nome.",
+      "choose": "Scegli il modello",
+      "change": "Cambia"
     }
   }
 }

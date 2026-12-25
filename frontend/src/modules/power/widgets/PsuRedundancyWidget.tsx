@@ -4,6 +4,7 @@ import { CheckCircle2, AlertTriangle, XCircle } from "lucide-react";
 import { useSensorStore, type SensorReading } from "@/stores/sensor-store";
 import { useBackendOnline } from "@/stores/connection-store";
 import { naturalCompare } from "@/modules/sensors/sensorUtils";
+import { formatNumber } from "@/lib/number";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -189,7 +190,7 @@ export function PsuRedundancyWidget({ serverId, w, h }: Props) {
               </div>
               <div className="font-mono text-xs text-muted-foreground">
                 {psu.voltage != null ? `${psu.voltage.toFixed(0)} V` : "—"} ·{" "}
-                {psu.current != null ? `${psu.current.toFixed(2)} A` : "—"}
+                {psu.current != null ? `${formatNumber(psu.current, 2)} A` : "—"}
               </div>
               <div className="mt-0.5 font-mono text-xs text-muted-foreground">
                 {wattage != null ? `≈ ${wattage.toFixed(0)} W` : ""}

@@ -38,15 +38,25 @@ export function reloadForStaleBundle({ storage, reload, now }: ReloadDeps): bool
   return true;
 }
 
-/** Listen for Vite's signal that an on-demand bundle could not be loaded. */
+const RETRY_MS = 2000;
+
+/**
+ * Listen for Vite's signal that an on-demand bundle could not be loaded. The error is shown
+ * meanwhile, and stays if a reload was already tried. With the server off there is no newer page
+ * to fetch, and a reload would end on the browser's own error: wait until it answers.
+ */
 export function installStaleBundleReload(win: Window = window): void {
-  win.addEventListener("vite:preloadError", (event) => {
-    const reloading = reloadForStaleBundle({
+  const reloadOnceItAnswers = async () => {
+    const answers = await fetch("/api/health").then((r) => r.ok, () => false);
+    if (!answers) {
+      setTimeout(reloadOnceItAnswers, RETRY_MS);
+      return;
+    }
+    reloadForStaleBundle({
       storage: win.sessionStorage,
       reload: () => win.location.reload(),
       now: () => Date.now(),
     });
-    // Suppress the error only when a reload is on its way; otherwise let the boundary show it.
-    if (reloading) event.preventDefault();
-  });
+  };
+  win.addEventListener("vite:preloadError", () => void reloadOnceItAnswers());
 }

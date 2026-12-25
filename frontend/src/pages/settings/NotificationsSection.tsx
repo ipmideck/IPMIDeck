@@ -5,6 +5,7 @@ import { useAlertingStore } from "@/stores/alerting-store";
 import { cn } from "@/lib/utils";
 import { Switch } from "@/components/common/Switch";
 import { SectionPanel, FieldGroup, SettingRow } from "./primitives";
+import { TelegramSettings } from "./TelegramSettings";
 
 interface NotificationsSectionProps {
   headingRef: React.Ref<HTMLHeadingElement>;
@@ -67,9 +68,9 @@ export function NotificationsSection({ headingRef }: NotificationsSectionProps) 
           <PermIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
           {permissionMeta.text}
         </p>
-
-        <p className="mt-4 max-w-[65ch] text-sm text-muted-foreground">{t("settings.alerting.severityFilter")}</p>
       </FieldGroup>
+
+      <TelegramSettings />
     </SectionPanel>
   );
 }

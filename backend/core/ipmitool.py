@@ -167,21 +167,38 @@ def windows_search_dirs() -> list[str]:
 def find_ipmitool() -> str | None:
     """The path ipmitool would be started from, or None when it cannot be found."""
     found = shutil.which(PROGRAM)
-    if found or host_platform() != "windows":
+    if host_platform() != "windows":
         return found
-    for folder in windows_search_dirs():
-        candidate = Path(folder) / "ipmitool.exe"
-        try:
-            if candidate.is_file():
-                return str(candidate)
-        except OSError:
-            continue
-    return None
+    if found and not os.path.isabs(found):
+        # Windows looks in the current folder before PATH, and answers with a relative path. A
+        # program left there is not the installed one, and it would be given the BMC passwords.
+        on_path = (p for p in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(p))
+        found = next((p for p in (str(Path(f) / "ipmitool.exe") for f in on_path) if _opens(p)), None)
+    folders = (str(Path(folder) / "ipmitool.exe") for folder in windows_search_dirs())
+    return next((path for path in (found, *folders) if path and _opens(path)), None)
+
+
+def _opens(path: str) -> bool:
+    """True when this user may use the file.
+
+    Windows says that a file is there even when its folder is closed to the user, as Dell's is,
+    and starting it would then fail with "access denied".
+    """
+    try:
+        with open(path, "rb"):
+            return True
+    except OSError:
+        return False
 
 
 def program() -> str:
-    """What to start: the path found, or the bare name so a missing program fails as one."""
-    return find_ipmitool() or PROGRAM
+    """What to start: the path found, or one that does not exist, so it fails as missing.
+
+    On Windows not the bare name: it would also be looked for in the current folder.
+    """
+    if found := find_ipmitool():
+        return found
+    return str(windows_tools_dir() / "ipmitool.exe") if host_platform() == "windows" else PROGRAM
 
 
 def _os_release_ids(path: Path = Path("/etc/os-release")) -> set[str]:
@@ -269,11 +286,13 @@ def report_present() -> None:
 def ipmi_failure(exc: BaseException, lang: str) -> dict:
     """The error fields of a route's answer to a failed IPMI command.
 
-    A missing program gets a localized message and a stable code the UI can act on. Anything
-    else keeps the message the route always returned.
+    A missing program gets a localized message and a stable code the UI can act on, and a server
+    that took too long a localized message. Anything else is ipmitool's own text.
     """
     if isinstance(exc, IpmitoolMissingError):
         return {"error": t(ERROR_CODE, lang), "error_code": ERROR_CODE}
+    if isinstance(exc, TimeoutError):
+        return {"error": t("ipmi_timeout", lang)}
     return {"error": str(exc)}
 
 

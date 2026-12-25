@@ -12,6 +12,7 @@ import {
 import { useSensorStore, type SensorReading } from "@/stores/sensor-store";
 import { useBackendOnline } from "@/stores/connection-store";
 import { useDateTimeFormat } from "@/stores/display-prefs-store";
+import { formatNumber } from "@/lib/number";
 import { cn, HEADER_ICON_BUTTON } from "@/lib/utils";
 import { sensorNamesForType } from "@/modules/sensors/sensorUtils";
 import { SensorFilterMenu } from "@/modules/sensors/SensorFilterMenu";
@@ -62,7 +63,7 @@ function useVoltages(serverId: string) {
 /** 0.82, 12.14, 48.2, 230: as many decimals as mean something at that size. */
 function formatVolts(value: number): string {
   const size = Math.abs(value);
-  return value.toFixed(size >= 100 ? 0 : size >= 20 ? 1 : 2);
+  return formatNumber(value, size >= 100 ? 0 : size >= 20 ? 1 : 2);
 }
 
 /** Status as a shape and a word, never as a colour alone. */

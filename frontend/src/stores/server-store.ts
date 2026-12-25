@@ -20,7 +20,6 @@ interface ServerState {
   contextServerId: string | null;
   loaded: boolean;
   setServers: (servers: Server[]) => void;
-  setLoaded: (loaded: boolean) => void;
   setContextServer: (id: string) => void;
   updateServerStatus: (id: string, isOnline: boolean) => void;
 }
@@ -34,10 +33,11 @@ export const useServerStore = create<ServerState>((set) => ({
     set((state) => ({
       servers,
       loaded: true,
-      contextServerId: state.contextServerId || servers[0]?.id || null,
+      // The current server may be the one just deleted.
+      contextServerId: servers.some((s) => s.id === state.contextServerId)
+        ? state.contextServerId
+        : (servers[0]?.id ?? null),
     })),
-
-  setLoaded: (loaded) => set({ loaded }),
 
   setContextServer: (id) => set({ contextServerId: id }),
 

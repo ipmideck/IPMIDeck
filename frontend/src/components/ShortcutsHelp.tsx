@@ -30,6 +30,7 @@ export function ShortcutsHelp() {
           internal RadixDialog.Content, so this satisfies Radix's DialogTitle
           accessibility requirement (F1). The visible heading below stays. */}
       <Dialog.Title className="sr-only">{t("shortcuts.title")}</Dialog.Title>
+      <Dialog.Description className="sr-only">{t("shortcuts.showHelp")}</Dialog.Description>
       <div className="rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl overflow-hidden">
         <div className="border-b border-border px-4 py-3 text-sm font-medium">
           {t("shortcuts.title")}

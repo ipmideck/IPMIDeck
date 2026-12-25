@@ -85,12 +85,26 @@ def _subject_alt_names() -> x509.SubjectAlternativeName:
     return x509.SubjectAlternativeName(entries)
 
 
+def _only(names: x509.SubjectAlternativeName) -> x509.NameConstraints:
+    """Limits the certificate to its own names, so its key cannot sign for any other site."""
+    return x509.NameConstraints(
+        permitted_subtrees=[
+            x509.IPAddress(ipaddress.ip_network(entry.value))
+            if isinstance(entry, x509.IPAddress)
+            else entry
+            for entry in names
+        ],
+        excluded_subtrees=None,
+    )
+
+
 def generate_self_signed(cert_dir: Path) -> tuple[Path, Path]:
     """Generate a 2048-bit self-signed cert+key pair. Returns (cert_path, key_path)."""
     cert_dir = Path(cert_dir)
     cert_dir.mkdir(parents=True, exist_ok=True)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ipmideck.local")])
+    names = _subject_alt_names()
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -100,7 +114,8 @@ def generate_self_signed(cert_dir: Path) -> tuple[Path, Path]:
         .not_valid_before(datetime.now(timezone.utc))
         # 825 days is the browser-accepted maximum for leaf certs.
         .not_valid_after(datetime.now(timezone.utc) + timedelta(days=825))
-        .add_extension(_subject_alt_names(), critical=False)
+        .add_extension(names, critical=False)
+        .add_extension(_only(names), critical=True)
         # Marking it a CA is what lets the operator add this file to the system trust
         # store and have it accepted there: macOS and Windows will not anchor trust on a
         # plain end-entity certificate, so without this the warning cannot be removed.

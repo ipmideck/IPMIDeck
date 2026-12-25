@@ -3,9 +3,6 @@ import { UpgradeButton } from "./UpgradeButton";
 import { VersionButton } from "./VersionButton";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
-import { useServerStore } from "@/stores/server-store";
-import { ServerDot } from "@/components/common/ServerDot";
-import { put } from "@/api/client";
 import {
   LayoutDashboard,
   Fan,
@@ -15,7 +12,8 @@ import {
   Server,
   Settings,
 } from "lucide-react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink } from "react-router-dom";
+import { ServerSwitcher } from "./ServerSwitcher";
 
 // Same stable nav structure as the desktop Sidebar — labels resolved via t() so the
 // drawer re-translates on language change.
@@ -46,23 +44,13 @@ interface Props {
  */
 export function MobileNavDrawer({ open, onClose }: Props) {
   const { t } = useTranslation();
-  const { servers, contextServerId, setContextServer } = useServerStore();
-  const navigate = useNavigate();
-
-  async function handleSelectServer(id: string) {
-    setContextServer(id);
-    try {
-      await put("/api/dashboard/context", { server_id: id });
-    } catch {
-      // silently fail if backend unavailable
-    }
-  }
 
   return (
     <Drawer.Root open={open} onOpenChange={(v) => !v && onClose()} direction="left">
       <Drawer.Portal>
         <Drawer.Overlay className="fixed inset-0 z-40 bg-black/40" />
         <Drawer.Content
+          aria-describedby={undefined}
           id="mobile-nav-drawer"
           className="fixed bottom-0 left-0 top-0 z-50 flex w-[280px] flex-col border-r border-border bg-sidebar outline-none"
         >
@@ -84,35 +72,8 @@ export function MobileNavDrawer({ open, onClose }: Props) {
             </div>
           </div>
 
-          {/* Server context selector — at the TOP of the drawer (CONTEXT 04-W7-01). */}
-          <div className="border-b border-border p-3">
-            <p className="px-1 pb-2 text-xs font-medium text-muted-foreground">
-              {t("nav.selectServer")}
-            </p>
-            <div className="space-y-1">
-              {servers.length === 0 && (
-                <p className="px-1 py-1 text-sm text-muted-foreground">
-                  {t("sidebar.noServersConfigured")}
-                </p>
-              )}
-              {servers.map((server) => (
-                <button
-                  key={server.id}
-                  onClick={() => handleSelectServer(server.id)}
-                  className={cn(
-                    "flex min-h-11 w-full items-center gap-2.5 rounded-md px-3 py-2 text-left transition-colors hover:bg-muted",
-                    server.id === contextServerId && "bg-muted",
-                  )}
-                >
-                  <ServerDot online={!!server.is_online} />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{server.name}</p>
-                    <p className="font-mono text-2xs text-muted-foreground">{server.host}</p>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
+          {/* At the top: which server the pages are about comes before the pages. */}
+          <ServerSwitcher inline onLeave={onClose} className="max-h-[50dvh] shrink-0 border-b border-border px-2 pb-2 pt-1" />
 
           {/* Platform nav */}
           <nav className="flex-1 overflow-y-auto p-2">
@@ -161,20 +122,6 @@ export function MobileNavDrawer({ open, onClose }: Props) {
               ))}
             </div>
           </nav>
-
-          {/* Manage servers footer */}
-          <div className="border-t border-border p-2">
-            <button
-              onClick={() => {
-                onClose();
-                navigate("/settings");
-              }}
-              className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              {t("sidebar.manageServers")}
-            </button>
-          </div>
         </Drawer.Content>
       </Drawer.Portal>
     </Drawer.Root>

@@ -9,6 +9,7 @@ and installs nothing in Windows itself.
 from __future__ import annotations
 
 import asyncio
+import os
 import hashlib
 import io
 import subprocess
@@ -38,6 +39,8 @@ def _reset_module_state():
 def test_windows_finds_the_copy_a_dell_installer_left_off_path(tmp_path, monkeypatch):
     monkeypatch.setattr(ipmitool.platform, "system", lambda: "Windows")
     monkeypatch.setattr(ipmitool.shutil, "which", lambda name: None)
+    # Not the copy that the web UI may have unpacked for whoever runs the tests.
+    monkeypatch.setenv("IPMIDECK_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
     monkeypatch.delenv("ProgramFiles(x86)", raising=False)
     exe = tmp_path / "Dell" / "SysMgt" / "bmc" / "ipmitool.exe"
@@ -57,27 +60,51 @@ def test_windows_finds_the_copy_the_web_ui_unpacked(tmp_path, monkeypatch):
     assert ipmitool.find_ipmitool() == str(exe)
 
 
-def test_windows_skips_a_dell_folder_closed_to_this_user(tmp_path, monkeypatch):
-    # Dell's installer leaves SysMgt readable by administrators only: asking about the file there
-    # is refused, and the search goes on instead of failing.
+@pytest.mark.parametrize("on_path", [False, True])
+def test_windows_skips_a_dell_folder_closed_to_this_user(tmp_path, monkeypatch, on_path):
+    # Dell's installer leaves SysMgt to administrators only: the file there looks present, but
+    # opening or starting it is refused.
     closed = tmp_path / "closed" / "ipmitool.exe"
     usable = tmp_path / "usable" / "ipmitool.exe"
-    usable.parent.mkdir()
-    usable.write_bytes(b"")
+    for exe in (closed, usable):
+        exe.parent.mkdir()
+        exe.write_bytes(b"")
+    folders = [closed.parent, usable.parent]
     monkeypatch.setattr(ipmitool.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(ipmitool.shutil, "which", lambda name: None)
-    monkeypatch.setattr(
-        ipmitool, "windows_search_dirs", lambda: [str(closed.parent), str(usable.parent)]
-    )
-    real_is_file = type(usable).is_file
+    monkeypatch.setattr(ipmitool.shutil, "which", lambda name: str(closed) if on_path else None)
+    monkeypatch.setattr(ipmitool, "windows_search_dirs", lambda: [str(f) for f in folders])
 
-    def is_file(self):
-        if self == closed:
+    def refuse(path, mode="r"):
+        if path == str(closed):
             raise PermissionError(5, "Access is denied")
-        return real_is_file(self)
+        return open(path, mode)
 
-    monkeypatch.setattr(type(usable), "is_file", is_file)
+    monkeypatch.setattr(ipmitool, "open", refuse, raising=False)
     assert ipmitool.find_ipmitool() == str(usable)
+    folders.remove(usable.parent)
+    # With nothing else to use it is missing, and the page offers to install it.
+    assert ipmitool.find_ipmitool() is None
+    assert ipmitool.status(demo=False)["available"] is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows looks in the current folder")
+def test_windows_ignores_a_program_left_in_the_current_folder(tmp_path, monkeypatch):
+    planted, installed = tmp_path / "cwd", tmp_path / "bin"
+    for folder in (planted, installed):
+        folder.mkdir()
+        (folder / "ipmitool.exe").write_bytes(b"")
+    monkeypatch.chdir(planted)
+    monkeypatch.setenv("IPMIDECK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "none"))
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    monkeypatch.setenv("PATH", str(installed))
+    found = ipmitool.find_ipmitool()
+    assert found and os.path.normcase(found) == os.path.normcase(installed / "ipmitool.exe")
+
+    # With none installed the bare name would start the one in the current folder.
+    monkeypatch.setenv("PATH", "")
+    assert ipmitool.find_ipmitool() is None
+    assert not os.path.exists(ipmitool.program())
 
 
 def test_only_windows_looks_outside_path(monkeypatch):

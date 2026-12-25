@@ -1,6 +1,7 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
+import i18n from "@/i18n";
 import { useServerStore, type Server } from "@/stores/server-store";
 import { useWebSocket } from "./useWebSocket";
 
@@ -33,6 +34,17 @@ it("names the server, and says the sensor once", () => {
   expect(toast.error).toHaveBeenCalledWith("Rack top", expect.objectContaining({
     description: "CPU 2 Temp at 83C (>= 80)",
   }));
+});
+
+it("says a known alert in the language of the page, with its decimals", async () => {
+  await i18n.changeLanguage("it");
+  say({ ...hot(83.5), code: "too_hot", words: { limit: 80 } });
+  expect(vi.mocked(toast.error).mock.calls[0][1]?.description)
+    .toBe("CPU 2 Temp: 83,5 °C, il limite è 80 °C");
+  // One of a newer server than the page.
+  say({ ...hot(84), code: "not_known_yet" });
+  expect(vi.mocked(toast.error).mock.calls[1][1]?.description).toBe("CPU 2 Temp at 84C (>= 80)");
+  await i18n.changeLanguage("en");
 });
 
 it("updates the same toast while a reading stays too high", () => {

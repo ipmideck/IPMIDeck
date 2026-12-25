@@ -1,0 +1,202 @@
+[
+  {
+    "id": "poweredge-r510",
+    "name": "PowerEdge R510",
+    "version": "12 × 3.5″ + 2 × 2.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R510(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r610",
+    "name": "PowerEdge R610",
+    "version": "6 × 2.5″",
+    "vendor": "dell",
+    "units": 1,
+    "match": "PowerEdge R610(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r620",
+    "name": "PowerEdge R620",
+    "version": "8 × 2.5″",
+    "vendor": "dell",
+    "units": 1,
+    "match": "PowerEdge R620(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r630",
+    "name": "PowerEdge R630",
+    "version": "8 × 2.5″",
+    "vendor": "dell",
+    "units": 1,
+    "match": "PowerEdge R630(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r710",
+    "name": "PowerEdge R710",
+    "version": "6 × 3.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R710(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r710-sff",
+    "name": "PowerEdge R710",
+    "version": "8 × 2.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R710(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r720",
+    "name": "PowerEdge R720",
+    "version": "8 × 3.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R720(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r720-sff",
+    "name": "PowerEdge R720",
+    "version": "16 × 2.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R720(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r720xd",
+    "name": "PowerEdge R720xd",
+    "version": "12 × 3.5″ + 2 × 2.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R720xd"
+  },
+  {
+    "id": "poweredge-r720xd-sff",
+    "name": "PowerEdge R720xd",
+    "version": "24 × 2.5″ + 2 × 2.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R720xd"
+  },
+  {
+    "id": "poweredge-r730",
+    "name": "PowerEdge R730",
+    "version": "8 × 3.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R730(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r730xd",
+    "name": "PowerEdge R730xd",
+    "version": "12 × 3.5″ + 2 × 2.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R730xd"
+  },
+  {
+    "id": "poweredge-r740",
+    "name": "PowerEdge R740",
+    "version": "16 × 2.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R740(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r740xd",
+    "name": "PowerEdge R740xd",
+    "version": "12 × 3.5″",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R740xd(?![a-z0-9])"
+  },
+  {
+    "id": "poweredge-r770",
+    "name": "PowerEdge R770",
+    "version": "16 × E3.S",
+    "vendor": "dell",
+    "units": 2,
+    "match": "PowerEdge R770(?![a-z0-9])"
+  },
+  {
+    "id": "proliant-dl360-gen9",
+    "name": "ProLiant DL360 Gen9",
+    "version": "8 × 2.5″",
+    "vendor": "hpe",
+    "units": 1,
+    "match": "ProLiant DL360 Gen9(?![a-z0-9])"
+  },
+  {
+    "id": "proliant-dl380-gen9",
+    "name": "ProLiant DL380 Gen9",
+    "version": "8 × 2.5″",
+    "vendor": "hpe",
+    "units": 2,
+    "match": "ProLiant DL380 Gen9"
+  },
+  {
+    "id": "proliant-dl380p-gen8",
+    "name": "ProLiant DL380p Gen8",
+    "version": "8 × 2.5″",
+    "vendor": "hpe",
+    "units": 2,
+    "match": "ProLiant DL380p Gen8(?![a-z0-9])"
+  },
+  {
+    "id": "supermicro-826",
+    "name": "SuperChassis 826",
+    "version": "12 × 3.5″, X10DRi",
+    "vendor": "supermicro",
+    "units": 2,
+    "match": "CSE-826|6028R-E1CR12"
+  },
+  {
+    "id": "supermicro-846",
+    "name": "SuperChassis 846",
+    "version": "24 × 3.5″, X10DRi",
+    "vendor": "supermicro",
+    "units": 4,
+    "match": "CSE-846|6048R-E1CR24"
+  },
+  {
+    "id": "supermicro-847",
+    "name": "SuperChassis 847",
+    "version": "36 × 3.5″, X10DRi",
+    "vendor": "supermicro",
+    "units": 4,
+    "match": "CSE-847|6048R-E1CR36"
+  },
+  {
+    "id": "superserver-5018d-fn4t",
+    "name": "SuperServer 5018D-FN4T",
+    "version": "Xeon D-1541",
+    "vendor": "supermicro",
+    "units": 1,
+    "match": "5018D-FN4T|X10SDV-8C-TLN4F"
+  },
+  {
+    "id": "superserver-5018d-fn8t",
+    "name": "SuperServer 5018D-FN8T",
+    "version": "Xeon D-1518",
+    "vendor": "supermicro",
+    "units": 1,
+    "match": "5018D-FN8T|X10SDV-TP8F"
+  },
+  {
+    "id": "system-x3550-m4",
+    "name": "System x3550 M4",
+    "version": "8 × 2.5″",
+    "vendor": "ibm",
+    "units": 1,
+    "match": "x3550 M4(?![a-z0-9])"
+  },
+  {
+    "id": "system-x3650-m4",
+    "name": "System x3650 M4",
+    "version": "8 × 2.5″",
+    "vendor": "ibm",
+    "units": 2,
+    "match": "x3650 M4(?![a-z0-9]| ?(HD|BD|NX))"
+  }
+]

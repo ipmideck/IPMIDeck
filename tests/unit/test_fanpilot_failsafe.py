@@ -300,7 +300,7 @@ class _LoopWS:
         self.alerts: list[dict] = []
         self.status: list[dict] = []
 
-    async def broadcast_alert(self, server_id, severity, source, message, value):
+    async def broadcast_alert(self, server_id, severity, source, message, value, **_words):
         self.alerts.append(
             {"server_id": server_id, "severity": severity, "source": source,
              "message": message, "value": value}
@@ -368,6 +368,8 @@ class _LoopDB:
             if self._readings is not None:
                 return self._readings.get(params[1])
             return {"value": self.sensor_value, "timestamp": _fresh_iso()}
+        if "FROM servers" in sql:
+            return next((dict(s) for s in self._servers if s["id"] == params[0]), None)
         return None
 
     async def execute(self, sql, params=()):
@@ -421,6 +423,9 @@ async def _drive_loop(monkeypatch, servers, n_ticks, on_tick=None, config=None, 
         if timeout == 30:  # the loop's end-of-tick sleep (recovery's wait_for uses timeout=5.0)
             if fp_tasks.asyncio.iscoroutine(awaitable):
                 awaitable.close()
+            # Every server has its own task: let the ones of this tick end.
+            aio = fp_tasks.asyncio
+            await aio.gather(*(aio.all_tasks() - {aio.current_task()}))
             state["ticks"] += 1
             if on_tick is not None:
                 on_tick(state["ticks"])

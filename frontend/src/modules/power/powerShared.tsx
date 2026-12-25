@@ -28,6 +28,7 @@ import { useRangeStore } from "@/stores/range-store";
 import { useEnergyResetStore } from "@/stores/energy-reset-store";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { get } from "@/api/client";
+import { formatNumber } from "@/lib/number";
 import { useDateTimeFormat } from "@/stores/display-prefs-store";
 
 const SAMPLE_INTERVAL_MS = 3000;
@@ -355,10 +356,10 @@ export function PowerLiveChart({
 /** Format kWh with sensible precision: 0.001 (Wh) → 9999.9 kWh range. */
 export function formatKwh(totalWh: number): string {
   const kwh = totalWh / 1000;
-  if (kwh < 0.001) return `${totalWh.toFixed(1)} Wh`;
-  if (kwh < 1) return `${kwh.toFixed(3)} kWh`;
-  if (kwh < 10) return `${kwh.toFixed(2)} kWh`;
-  if (kwh < 100) return `${kwh.toFixed(1)} kWh`;
+  if (kwh < 0.001) return `${formatNumber(totalWh, 1)} Wh`;
+  if (kwh < 1) return `${formatNumber(kwh, 3)} kWh`;
+  if (kwh < 10) return `${formatNumber(kwh, 2)} kWh`;
+  if (kwh < 100) return `${formatNumber(kwh, 1)} kWh`;
   return `${Math.round(kwh)} kWh`;
 }
 

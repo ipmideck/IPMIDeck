@@ -6,6 +6,8 @@ the user would just read English. This is the backend half of scripts/check-i18n
 
 from __future__ import annotations
 
+import ast
+import json
 import re
 from pathlib import Path
 
@@ -37,3 +39,19 @@ def test_message_in_every_language(code):
         )
         if lang != DEFAULT and " " in en.strip():
             assert text != en, f"{code}: {lang} is still the English text"
+
+
+def test_every_alert_has_a_text_in_every_language_of_the_pages():
+    root = Path(__file__).resolve().parents[2]
+    codes = {
+        part.value
+        for file in (root / "backend").rglob("*.py")
+        for call in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
+        if isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "broadcast_alert"
+        for keyword in call.keywords if keyword.arg == "code"
+        for part in ast.walk(keyword.value) if isinstance(part, ast.Constant)
+    }
+    assert len(codes) >= 10
+    for file in (root / "frontend/src/i18n/locales").glob("*/translation.json"):
+        texts = json.loads(file.read_text(encoding="utf-8"))["alert"]["text"]
+        assert codes == set(texts), file.parent.name

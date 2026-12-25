@@ -8,6 +8,8 @@ services:
     # D-26: PID-1 init so an orphaned ipmitool child (e.g. after the in-process Restart action,
     # D-15c) is reaped instead of becoming a zombie. Belt-and-suspenders to D-16's kill+reap.
     init: true
+    # Stopping gives the fans back to every BMC, and a slow one may need more than Docker's 10 seconds.
+    stop_grace_period: 30s
     volumes:
       - ipmideck-data:/data
     environment:

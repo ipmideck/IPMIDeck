@@ -1,12 +1,13 @@
 import { forwardRef, type ReactNode } from "react";
+import { formatNumber } from "@/lib/number";
 import { cn } from "@/lib/utils";
 
 /** Human-readable byte size for the System/Data DB-size readout (04-W5-01). */
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
-  if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
-  return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  if (n < 1024 ** 2) return `${formatNumber(n / 1024, 1)} KB`;
+  if (n < 1024 ** 3) return `${formatNumber(n / 1024 ** 2, 1)} MB`;
+  return `${formatNumber(n / 1024 ** 3, 1)} GB`;
 }
 
 interface SectionPanelProps {

@@ -85,6 +85,10 @@ async def test_sensor_poll_does_not_print_a_traceback(monkeypatch, caplog):
             async def commit():
                 return None
 
+            @staticmethod
+            async def fetchone(*a):
+                return {"host": "192.0.2.10"}
+
         class ws:
             @staticmethod
             async def broadcast_server_status(server_id, online):

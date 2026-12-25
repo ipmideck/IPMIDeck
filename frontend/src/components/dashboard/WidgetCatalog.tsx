@@ -294,7 +294,7 @@ export function WidgetCatalog({ open, onClose }: WidgetCatalogProps) {
       <Drawer.Root open={open} onOpenChange={(v) => !v && onClose()}>
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 z-40 bg-black/40" />
-          <Drawer.Content className="fixed bottom-0 inset-x-0 z-50 flex max-h-[90vh] flex-col rounded-t-2xl border-t border-border bg-card outline-none">
+          <Drawer.Content aria-describedby={undefined} className="fixed bottom-0 inset-x-0 z-50 flex max-h-[90vh] flex-col rounded-t-2xl border-t border-border bg-card outline-none">
             <Drawer.Title className="sr-only">{t("widget.catalogTitle")}</Drawer.Title>
             {/* Grab handle */}
             <div className="mx-auto mt-3 h-1.5 w-12 shrink-0 rounded-full bg-muted-foreground/30" />

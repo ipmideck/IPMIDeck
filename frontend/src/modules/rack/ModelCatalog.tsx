@@ -173,7 +173,7 @@ export default function ModelCatalog({ openId, onOpen }: {
       {(beside || !full.on) && (
         <div className={cn("rounded-lg border border-border bg-card", beside && "flex min-h-0 flex-col overflow-hidden")}>
           {beside && !spec && <div className="border-b border-border p-3">{makers}</div>}
-          <div className={cn(beside && "min-h-0 flex-1 overflow-y-auto")}>
+          <div key={spec?.id ?? "list"} className={cn(beside && "min-h-0 flex-1 overflow-y-auto")}>
             {spec ? (
               <ModelDetails
                 spec={spec}

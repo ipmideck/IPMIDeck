@@ -49,23 +49,30 @@ describe("reloadForStaleBundle", () => {
 });
 
 describe("installStaleBundleReload", () => {
-  it("swallows the error only when it reloads", () => {
+  it("waits for a server that is off, then reloads once", async () => {
+    vi.useFakeTimers();
     window.sessionStorage.clear();
     const reload = vi.fn();
-    const win = {
+    installStaleBundleReload({
       addEventListener: window.addEventListener.bind(window),
       sessionStorage: window.sessionStorage,
       location: { reload },
-    } as unknown as Window;
-    installStaleBundleReload(win);
+    } as unknown as Window);
+    const answers = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+    vi.stubGlobal("fetch", answers);
 
-    const first = new Event("vite:preloadError", { cancelable: true });
-    window.dispatchEvent(first);
-    expect(first.defaultPrevented).toBe(true);
+    window.dispatchEvent(new Event("vite:preloadError"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reload).not.toHaveBeenCalled();
+
+    answers.mockResolvedValue({ ok: true });
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(reload).toHaveBeenCalledOnce();
 
-    const second = new Event("vite:preloadError", { cancelable: true });
-    window.dispatchEvent(second);
-    expect(second.defaultPrevented).toBe(false);
+    window.dispatchEvent(new Event("vite:preloadError"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(reload).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 });

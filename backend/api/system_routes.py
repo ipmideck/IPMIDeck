@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import errno
 import io
 import json
 import logging
 import re
 import shutil
+import sqlite3
+import stat
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+import yaml
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -43,8 +47,7 @@ class AppConfigValueBody(BaseModel):
 # Plan 02 currency).
 # quick-260626-4px FanPilot safety settings:
 #   - fanpilot.resume_threshold_seconds: integer seconds, default 3600 (1h).
-#     Consumed by Phase 5 startup-resume logic; INERT until then — this quick
-#     only stores/exposes it (no heartbeat/startup-resume behavior built here).
+#     Read by the startup resume.
 #   - fanpilot.failsafe_mode: "bmc_auto" | "fixed", default "fixed" (safety-first:
 #     fail to full fan speed because BMC auto under-cools third-party GPUs the
 #     BMC's own fan curve does not model). Wired LIVE into offline/stale recovery.
@@ -140,6 +143,42 @@ _JSON_APP_CONFIG = {
 }
 
 
+def _whole_number(low: int, high: int):
+    def validate(value: object) -> str | None:
+        """The number as its digits: the body holds 7200 as 7200.0, which is no whole number to
+        whoever reads it back."""
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return str(round(number)) if type(value) is not bool and low <= number <= high else None
+    return validate
+
+
+def _one_of(*choices: str):
+    def validate(value: object) -> str | None:
+        text = str(value).lower() if isinstance(value, bool) else value
+        return text if text in choices else None
+    return validate
+
+
+def _validate_currency(value: object) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Z]{3}", value) else None
+
+
+# What each key accepts. Everything that reads them back can then rely on it.
+_VALIDATE_APP_CONFIG = {
+    **_JSON_APP_CONFIG,
+    "fanpilot.auto_recover_on_offline": _one_of("true", "false"),
+    "fanpilot.resume_threshold_seconds": _whole_number(0, 365 * 86400),
+    "fanpilot.failsafe_mode": _one_of("fixed", "bmc_auto"),
+    "fanpilot.failsafe_speed": _whole_number(0, 100),
+    "alerting.notifications_enabled": _one_of("true", "false"),
+    "data.retention_days": _whole_number(7, 365),
+    "currency": _validate_currency,
+}
+
+
 # Readable here but NOT writable. Whether IPMIDeck may check for a newer version on its own is an
 # ordinary app_config row, so it can be read by name like the others; the interface itself takes
 # the answer from GET /api/updates/state. A write here would store the answer without starting or
@@ -178,29 +217,19 @@ async def get_app_config_value(key: str):
 async def put_app_config_value(key: str, body: AppConfigValueBody):
     """Write a single app_config value. Key must be in the allow-list.
 
-    Booleans are coerced to 'true'/'false' strings (Phase 1 convention used by
-    auth_enabled). None becomes empty string. Everything else is str()'d.
+    Everything is stored as text: booleans as 'true'/'false' (as auth_enabled is), None as an
+    empty string, which means the default. The JSON settings have no such default.
     """
     if key not in _ALLOWED_APP_CONFIG_KEYS:
         return {"success": False, "error": "key_not_allowed"}
-    validate = _JSON_APP_CONFIG.get(key)
-    if validate is not None:
-        canonical = validate(body.value)
-        if canonical is None:
-            return {"success": False, "error": "invalid_value"}
-        from backend.main import db
-        await db.set_config(key, canonical)
-        return {"success": True, "key": key, "value": canonical}
     from backend.main import db
-    v = body.value
-    if isinstance(v, bool):
-        stored = "true" if v else "false"
-    elif v is None:
-        stored = ""
-    else:
-        stored = str(v)
+
+    is_json = key in _JSON_APP_CONFIG
+    stored = "" if body.value is None and not is_json else _VALIDATE_APP_CONFIG[key](body.value)
+    if stored is None:
+        return {"success": False, "error": "invalid_value"}
     await db.set_config(key, stored)
-    return {"success": True, "key": key, "value": body.value}
+    return {"success": True, "key": key, "value": stored if is_json else body.value}
 
 
 # 04-W2-07 (Plan 04-04, Task 2): energy-counter reset endpoints.
@@ -281,7 +310,9 @@ async def db_stats():
     from backend.main import config, db
 
     db_path = Path(config.data.db_path)
-    db_size_bytes = db_path.stat().st_size if db_path.exists() else 0
+    # The latest changes wait in a file of their own, which can be the larger one.
+    files = (db_path, db_path.with_name(f"{db_path.name}-wal"))
+    db_size_bytes = sum(f.stat().st_size for f in files if f.exists())
     rows_result = await db.fetchone("SELECT COUNT(*) AS n FROM sensor_readings")
     rows = rows_result["n"] if rows_result else 0
     oldest_result = await db.fetchone("SELECT MIN(timestamp) AS ts FROM sensor_readings")
@@ -298,10 +329,9 @@ async def db_stats():
 async def get_retention_days():
     """Read the effective retention window — app_config override or config default."""
     from backend.main import config, db
+    from backend.modules.sensors.tasks import _resolved_retention_days
 
-    override = await db.get_config("data.retention_days", default=None)
-    days = int(override) if override else int(config.data.retention_days)
-    return {"success": True, "days": days}
+    return {"success": True, "days": await _resolved_retention_days(db, config)}
 
 
 @router.put("/system/retention-days", dependencies=[Depends(require_auth)])
@@ -357,8 +387,9 @@ async def gen_cert():
         config.server.cert_file = str(cert_path)
         config.server.key_file = str(key_path)
         return {"success": True, "cert_path": str(cert_path), "key_path": str(key_path)}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+    except Exception:
+        logger.exception("Could not make a certificate")
+        return {"success": False, "error": "not_saved"}
 
 
 @router.get("/system/https", dependencies=[Depends(require_auth)])
@@ -384,8 +415,9 @@ async def toggle_https(body: HttpsBody):
         update_server_yaml({"https": body.https})
         config.server.https = body.https  # in-memory mirror; bind/cookie read it at boot
         return {"success": True, "https": body.https, "restart_required": True}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+    except Exception:
+        logger.exception("Could not save the HTTPS setting")
+        return {"success": False, "error": "not_saved"}
 
 
 # 04-W6-03 (Plan 04-09): Backup / Restore / CSV export.
@@ -398,8 +430,8 @@ async def toggle_https(body: HttpsBody):
 # restored BMC credentials undecryptable (04-07-SUMMARY warning). The data dir is
 # derived the same way AuthManager derives it: Path(config.data.db_path).parent.
 
-# Backups WRITE and RESTORE the "ipmideck.db" arcname. The DB is the only required
-# member of a backup zip; config.yaml and encryption.key are optional.
+# Backups WRITE and RESTORE the "ipmideck.db" arcname. The DB is required, and so is the key
+# that opens the credentials in it; config.yaml is optional.
 _DB_BACKUP_ARCNAMES = {"ipmideck.db"}
 ALLOWED_BACKUP_FILES = {"ipmideck.db", "config.yaml", "encryption.key"}
 
@@ -445,6 +477,100 @@ async def backup():
     )
 
 
+def _stage_backup(content: bytes, db_path: Path) -> dict | None:
+    """Unpack a backup into data/staging/ for the next start, or say what is wrong with it."""
+    data_dir = db_path.parent
+    staging, unpacked = data_dir / "staging", data_dir / "staging.new"
+    # An earlier upload is over in any case: whoever sends another one no longer wants it.
+    for folder in (staging, unpacked):
+        shutil.rmtree(folder, ignore_errors=True)
+    unpacked.mkdir(parents=True)
+    _set_secure_permissions(unpacked)
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            names = z.namelist()
+            # Zip-slip guard: only our exact filenames, which have no path in them. A link would
+            # unpack to a file that holds the path of the real one.
+            for info in z.infolist():
+                if info.filename not in ALLOWED_BACKUP_FILES or stat.S_ISLNK(
+                    info.external_attr >> 16
+                ):
+                    return {"error": "unexpected_file_in_zip", "name": info.filename}
+            # A valid backup must at least contain the DB; missing_database when it is absent.
+            if not _DB_BACKUP_ARCNAMES.intersection(names):
+                return {"error": "missing_database"}
+            # A few kilobytes can unpack to more than the disk holds.
+            if sum(i.file_size for i in z.infolist()) > shutil.disk_usage(data_dir).free:
+                return {"error": "not_enough_space"}
+            for name in names:
+                z.extract(name, unpacked)
+        if problem := _why_not_usable(unpacked):
+            return {"error": problem}
+        _keep_database_path(unpacked / "config.yaml", db_path)
+        unpacked.rename(staging)
+        return None
+    except OSError as e:
+        if e.errno == errno.ENOSPC:
+            return {"error": "not_enough_space"}
+        if e.errno is not None:
+            raise
+        return {"error": "invalid_zip"}  # what damaged bzip2 data raises
+    except Exception:
+        # Each kind of damage raises something else; so do a password and an unknown compression.
+        return {"error": "invalid_zip"}
+    finally:
+        shutil.rmtree(unpacked, ignore_errors=True)
+
+
+def _why_not_usable(folder: Path) -> str | None:
+    """Why the app would not start from the files of a backup, or None when it would."""
+    from backend.core.config import load_config
+
+    try:
+        db = sqlite3.connect(
+            f"{(folder / 'ipmideck.db').resolve().as_uri()}?mode=ro&immutable=1", uri=True
+        )
+        try:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
+            healthy = db.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok"
+            if not healthy or not {"servers", "users", "app_config"} <= tables:
+                return "invalid_database"
+            # Before it had a file of its own, the key was made from this row.
+            holds_key = db.execute("SELECT 1 FROM app_config WHERE key = 'app_secret'").fetchone()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return "invalid_database"
+    key = folder / "encryption.key"
+    if not key.exists():
+        if not holds_key:
+            return "missing_key"
+    elif key.stat().st_size != 32:
+        return "invalid_key"
+    settings = folder / "config.yaml"
+    if settings.exists():
+        try:
+            load_config(settings)
+        except Exception:
+            return "invalid_config"
+    return None
+
+
+def _keep_database_path(settings: Path, db_path: Path) -> None:
+    """Make restored settings point at the database of this machine.
+
+    The restored database goes there. With the path of the machine the backup comes from, the app
+    would open another one, and look empty.
+    """
+    from backend.core.config import load_config
+
+    if not settings.exists() or Path(load_config(settings).data.db_path) == db_path:
+        return
+    raw = yaml.safe_load(settings.read_text(encoding="utf-8")) or {}
+    raw["data"] = {**(raw.get("data") or {}), "db_path": str(db_path)}
+    settings.write_text(yaml.dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
 @router.post("/system/restore", dependencies=[Depends(require_auth)])
 async def restore(request: Request):
     """Validate an uploaded backup zip and stage it for an atomic swap on next startup.
@@ -452,9 +578,9 @@ async def restore(request: Request):
     The zip arrives as the RAW request body (Content-Type: application/zip) — NOT a
     multipart form — so we don't pull in the python-multipart dependency (the repo
     ships only the deps in pyproject.toml; "no new dependencies" is a phase constraint).
-    The zip is extracted ONLY into data/staging/ — the live files are never touched
-    here. lifespan() applies the swap on the next boot via _apply_staging_if_present.
-    Zip-slip guarded by an exact-filename allow-list (reject any path separators).
+    The zip is extracted aside and becomes data/staging/ only once the app could start from it —
+    the live files are never touched here. lifespan() applies the swap on the next boot via
+    _apply_staging_if_present.
     """
     from backend.main import config
 
@@ -466,31 +592,10 @@ async def restore(request: Request):
     if content_type != "application/zip":
         return {"success": False, "error": "Expected a zip archive (Content-Type: application/zip)"}
 
-    data_dir = Path(config.data.db_path).parent
-    staging = data_dir / "staging"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
-
-    content = await request.body()
-    try:
-        with zipfile.ZipFile(io.BytesIO(content)) as z:
-            names = z.namelist()
-            for name in names:
-                # Zip-slip guard: only allow our exact filenames; reject traversal.
-                if name not in ALLOWED_BACKUP_FILES or "/" in name or "\\" in name:
-                    shutil.rmtree(staging, ignore_errors=True)
-                    return {"success": False, "error": "unexpected_file_in_zip", "name": name}
-            # A valid backup must at least contain the DB ("ipmideck.db" arcname);
-            # missing_database when it is absent.
-            if not _DB_BACKUP_ARCNAMES.intersection(names):
-                shutil.rmtree(staging, ignore_errors=True)
-                return {"success": False, "error": "missing_database"}
-            for name in names:
-                z.extract(name, staging)
-    except zipfile.BadZipFile:
-        shutil.rmtree(staging, ignore_errors=True)
-        return {"success": False, "error": "invalid_zip"}
+    db_path = Path(config.data.db_path)
+    problem = await asyncio.to_thread(_stage_backup, await request.body(), db_path)
+    if problem:
+        return {"success": False, **problem}
 
     return {
         "success": True,
@@ -513,13 +618,25 @@ async def _apply_staging_if_present(config) -> bool:
     <db>-wal / <db>-shm from the pre-restore process. If we drop in the restored DB
     but leave those stale sidecars, SQLite's WAL recovery on next open mixes the OLD
     wal frames with the NEW db file → the restore silently shows the wrong (or empty)
-    data. We must delete the sidecars whenever we replace the DB.
+    data. The sidecars must go whenever the DB is replaced.
+
+    Nothing is deleted: the files that were in use move to data/before-restore/, until the next
+    restore. Moving them back undoes this one.
     """
     data_dir = Path(config.data.db_path).parent
     staging = data_dir / "staging"
     if not staging.exists():
         return False
     db_name = Path(config.data.db_path).name
+    replaced, started = data_dir / "before-restore", staging / "started"
+    if not started.exists():  # it does when the app stopped halfway: keep what was put aside then
+        if not (staging / "ipmideck.db").exists():
+            shutil.rmtree(staging, ignore_errors=True)  # what is left of one already applied
+            return False
+        shutil.rmtree(replaced, ignore_errors=True)
+        replaced.mkdir(exist_ok=True)  # on Windows an open file cannot be deleted
+        _set_secure_permissions(replaced)
+        started.touch()
     for name in ALLOWED_BACKUP_FILES:
         src = staging / name
         if src.exists():
@@ -527,20 +644,20 @@ async def _apply_staging_if_present(config) -> bool:
             # a non-default db_path restores correctly.
             is_db = name in _DB_BACKUP_ARCNAMES
             dest = (data_dir / db_name) if is_db else (data_dir / name)
-            # When replacing the DB, also remove any orphaned WAL/SHM sidecars of the
-            # DESTINATION file so the restored DB opens clean (the backup zip only
-            # carries the checkpointed main file — its own sidecars don't exist).
-            if is_db:
-                for sidecar in (f"{db_name}-wal", f"{db_name}-shm"):
-                    sc = data_dir / sidecar
-                    if sc.exists():
-                        sc.unlink()
-            shutil.move(str(src), str(dest))
+            # The DB takes any orphaned WAL/SHM sidecars of its own along, so the restored one
+            # opens clean (the backup zip only carries the checkpointed main file — its own
+            # sidecars don't exist).
+            # The settings are copied: a start that found none would write new ones.
+            put_aside = shutil.copy2 if name == "config.yaml" else shutil.move
+            for old in (dest.name, *((f"{db_name}-wal", f"{db_name}-shm") if is_db else ())):
+                if (data_dir / old).exists():
+                    put_aside(str(data_dir / old), str(replaced / old))
             # Restored files arrive with the mode zipfile gave them on extraction, which
-            # is world-readable, and shutil.move preserves it. Every file a backup carries
+            # is world-readable, and moving them preserves it. Every file a backup carries
             # is sensitive — the database and the encryption key hold BMC credentials — so
             # restoring one would otherwise quietly widen its permissions.
-            _set_secure_permissions(dest)
+            _set_secure_permissions(src)
+            src.replace(dest)
     shutil.rmtree(staging, ignore_errors=True)
     return True
 
@@ -652,7 +769,8 @@ async def install_ipmitool(user: str = Depends(require_auth)):
 
 
 @router.get("/logs", dependencies=[Depends(require_auth)])
-async def get_command_log(limit: int = 50, server_id: str | None = None):
+async def get_command_log(
+    limit: int = Query(50, ge=1, le=1000), server_id: str | None = None):
     from backend.main import db
     if server_id:
         rows = await db.fetchall(

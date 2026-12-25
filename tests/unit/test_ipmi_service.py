@@ -752,6 +752,21 @@ async def _read_sensors(svc) -> list[str]:
     return names
 
 
+async def test_stopping_does_not_wait_for_the_sensor_list(monkeypatch):
+    bmc = _SlowBMC(monkeypatch)
+    svc = LocalIPMIService()
+    await svc.get_sensor_readings(*_BMC_LOGIN)
+    bmc.seconds = 60  # The list is about to be saved, and that takes long.
+    await asyncio.sleep(0)
+    await asyncio.wait_for(svc.stop(), timeout=1)
+    bmc.seconds = 0
+    # The fans can be given back at once, and nothing long starts again.
+    await asyncio.wait_for(svc.set_fan_mode(*_BMC_LOGIN, manual=False), timeout=1)
+    svc.forget_host("192.0.2.10")
+    await svc.get_sensor_readings(*_BMC_LOGIN)
+    assert not svc._saving
+
+
 async def test_later_reads_use_the_saved_sensor_list(monkeypatch):
     bmc = _SlowBMC(monkeypatch)
     svc = LocalIPMIService()

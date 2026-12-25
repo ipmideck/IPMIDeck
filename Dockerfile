@@ -13,7 +13,7 @@ FROM python:3.11-slim
 # `docker build`; CI (docker/metadata-action + build-push-action, Plan 04) passes the real
 # values. Image TAGS are produced by metadata-action in CI, NOT written here (D-12). The
 # Python version INSIDE the image still resolves via attr: reading the copied branding.py
-# (the COPY backend/ + pip install . flow below is unchanged; no .git needed).
+# (no .git needed).
 ARG VERSION=0.0.0-dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="IPMIDeck" \
@@ -31,10 +31,12 @@ WORKDIR /app
 # Install Python dependencies
 COPY pyproject.toml ./
 COPY backend/ ./backend/
-RUN pip install --no-cache-dir .
 
-# Copy built frontend
+# The frontend built above takes the place of the committed copy before the install, because the
+# app runs from the installed package.
+RUN rm -rf ./backend/static
 COPY --from=frontend /app/frontend/dist ./backend/static/
+RUN pip install --no-cache-dir .
 
 # Run as an unprivileged user rather than root. A fixed uid/gid keeps ownership predictable
 # for anyone bind-mounting a host directory. No USER directive: the entrypoint has to start

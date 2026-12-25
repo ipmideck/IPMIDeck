@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { Check } from "lucide-react";
 import { AnchoredMenu } from "@/components/common/AnchoredMenu";
 import { unitLabel } from "@/modules/sensors/sensorUtils";
+import { formatNumber } from "@/lib/number";
 import { cn } from "@/lib/utils";
 
 /**
@@ -71,7 +72,7 @@ export function SensorFilterMenu({
               </span>
               <span className="flex-1 truncate">{name}</span>
               <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                {r?.value != null ? `${r.value} ${unitLabel(r.unit)}` : "—"}
+                {r?.value != null ? `${formatNumber(r.value)} ${unitLabel(r.unit)}` : "—"}
               </span>
             </button>
           );

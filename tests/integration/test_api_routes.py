@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 import backend.main as bm
 from backend.core.database import Database
 from backend.core.i18n import t
@@ -1082,3 +1084,25 @@ def test_the_latest_reading_wins_within_the_same_second(client):
     loop.run_until_complete(bm.db.commit())
     sensors = client.get("/api/modules/sensors/demo-dell/latest").json()["sensors"]
     assert [s["value"] for s in sensors if s["sensor_name"] == "Fan test"] == [8000]
+
+
+def test_a_wrong_request_is_not_repeated_back(client_auth):
+    answer = client_auth.post(
+        "/api/auth/login", content=b'{"username": NaN, "password": ["hunter2"]}',
+        headers={"content-type": "application/json"},
+    )
+    assert answer.status_code == 422
+    assert "hunter2" not in answer.text
+    assert {tuple(e["loc"]) for e in answer.json()["detail"]} == {
+        ("body", "username"), ("body", "password"),
+    }
+
+
+@pytest.mark.parametrize("in_pieces", [False, True])
+def test_a_huge_request_is_refused(client_auth, in_pieces):
+    huge = b" " * (3 * 1024 * 1024)
+    answer = client_auth.post("/api/auth/login", content=iter([huge]) if in_pieces else huge)
+    # Without a stated size it shows only while it arrives, and FastAPI calls that unreadable.
+    assert answer.status_code == (400 if in_pieces else 413)
+    # A backup can be large, and is not read without a login.
+    assert client_auth.post("/api/system/restore", content=huge).status_code == 401

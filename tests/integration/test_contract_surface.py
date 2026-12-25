@@ -40,7 +40,7 @@ UPDATE POLICY:
 from __future__ import annotations
 
 # The pinned route SURFACE contract (verified live, post-lifespan, at Phase-6 tip b207817).
-# 69 HTTP (path, method) entries + the ("/ws", "") WebSocketRoute entry = 70 tuples.
+# 74 HTTP (path, method) entries + the ("/ws", "") WebSocketRoute entry = 75 tuples.
 # Methods are the explicitly-declared verbs (auto-added HEAD/OPTIONS excluded). Some paths
 # repeat with different methods (e.g. /api/servers GET+POST) — that is correct.
 EXPECTED = {
@@ -85,6 +85,11 @@ EXPECTED = {
     ("/api/modules/sensors/{server_id}/history", "GET"),
     ("/api/modules/sensors/{server_id}/latest", "GET"),
     ("/api/modules/sensors/{server_id}/types", "GET"),
+    ("/api/notifications/telegram", "DELETE"),
+    ("/api/notifications/telegram", "GET"),
+    ("/api/notifications/telegram", "PUT"),
+    ("/api/notifications/telegram/chats", "POST"),
+    ("/api/notifications/telegram/test", "POST"),
     ("/api/search", "GET"),
     ("/api/servers", "GET"),
     ("/api/servers", "POST"),
@@ -165,7 +170,7 @@ def test_route_surface_is_invariant(client):
 
 
 def test_route_surface_counts(client):
-    """Exactly 69 HTTP (path, method) entries + exactly 1 /ws entry.
+    """Exactly 74 HTTP (path, method) entries + exactly 1 /ws entry.
 
     A count regression is named even before the full set diff, so an added/removed route
     is caught at the coarsest granularity first.
@@ -173,7 +178,7 @@ def test_route_surface_counts(client):
     live = _live_surface(client.app)
     ws_entries = {entry for entry in live if entry == ("/ws", "")}
     http_entries = live - ws_entries
-    assert len(http_entries) == 69, (
-        f"expected 69 HTTP (path, method) entries, found {len(http_entries)}"
+    assert len(http_entries) == 74, (
+        f"expected 74 HTTP (path, method) entries, found {len(http_entries)}"
     )
     assert len(ws_entries) == 1, f"expected exactly 1 /ws entry, found {len(ws_entries)}"

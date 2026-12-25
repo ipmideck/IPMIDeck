@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { get, post } from "@/api/client";
 import { useAuthStore } from "@/stores/auth-store";
 import { bootstrapAppData } from "@/lib/bootstrap";
+import { pathAfterLogin } from "@/lib/returnPath";
 import { AlertCircle, LogIn, Loader2, ServerCog } from "lucide-react";
 
 export default function LoginPage() {
@@ -11,13 +12,7 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  // LOW: preserve the originally-intended URL (pathname + search + hash), default "/".
-  const from = (
-    location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null
-  )?.from;
-  const target = from
-    ? `${from.pathname ?? "/"}${from.search ?? ""}${from.hash ?? ""}`
-    : "/";
+  const target = pathAfterLogin(location.state);
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");

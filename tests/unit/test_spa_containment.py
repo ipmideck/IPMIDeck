@@ -116,3 +116,11 @@ def test_hashed_bundles_are_not_forced_to_revalidate(client) -> None:
     resp = client.get(f"/assets/{bundle.name}")
     assert resp.status_code == 200
     assert "no-cache" not in resp.headers.get("cache-control", "")
+
+
+def test_pictures_are_sent_as_pictures(client) -> None:
+    """Older Pythons do not know .webp, and "nosniff" makes a browser refuse a picture sent
+    as text."""
+    static_assets = Path(__file__).resolve().parents[2] / "backend" / "static" / "assets"
+    picture = next(static_assets.glob("*.webp"))
+    assert client.get(f"/assets/{picture.name}").headers["content-type"] == "image/webp"

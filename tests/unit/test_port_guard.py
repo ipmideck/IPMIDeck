@@ -106,7 +106,7 @@ def _run_cli(tmp_path, host, port):
     env = dict(os.environ, IPMIDECK_DATA_DIR=str(tmp_path), IPMIDECK_DEMO="true")
     return subprocess.run(
         [sys.executable, "-m", "backend.main", "--host", host, "--port", str(port), "start"],
-        env=env, capture_output=True, text=True, timeout=60,
+        env=env, capture_output=True, text=True, errors="replace", timeout=60,
     )
 
 

@@ -51,7 +51,7 @@ class _FakeWS:
     def __init__(self) -> None:
         self.alerts: list[dict] = []
 
-    async def broadcast_alert(self, server_id, severity, sensor, message, value):
+    async def broadcast_alert(self, server_id, severity, sensor, message, value, **_words):
         self.alerts.append(
             {
                 "server_id": server_id,

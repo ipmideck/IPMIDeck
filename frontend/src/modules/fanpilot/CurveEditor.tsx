@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { toast } from "sonner";
+import { formatNumber } from "@/lib/number";
 import { cn } from "@/lib/utils";
 
 export interface CurvePoint {
@@ -9,8 +10,8 @@ export interface CurvePoint {
   speed: number;
 }
 
-const TEMP_MIN = 20;
-const TEMP_MAX = 100;
+export const TEMP_MIN = 20;
+export const TEMP_MAX = 100;
 const PAD = { left: 56, right: 20, top: 34, bottom: 46 };
 const FONT = 12;
 
@@ -32,7 +33,7 @@ export function tempBand(temp: number) {
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 
 /** Fan speed the curve gives at a temperature: straight lines between points, flat outside. */
-function speedAt(points: CurvePoint[], temp: number): number | null {
+export function speedAt(points: CurvePoint[], temp: number): number | null {
   if (points.length < 2) return null;
   if (temp <= points[0].temp) return points[0].speed;
   for (let i = 1; i < points.length; i++) {
@@ -47,6 +48,18 @@ function speedAt(points: CurvePoint[], temp: number): number | null {
 
 function range(from: number, to: number, step: number): number[] {
   return Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, i) => from + i * step);
+}
+
+/** The thermal bands along the temperature axis: stops at 50, 65 and 80 °C. */
+export function CurveGradient({ id, from, to }: { id: string; from: number; to: number }) {
+  return (
+    <linearGradient id={id} x1={from} x2={to} y1="0" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="37.5%" stopColor="#22c55e" />
+      <stop offset="56.25%" stopColor="#eab308" />
+      <stop offset="75%" stopColor="#f97316" />
+      <stop offset="100%" stopColor="#ef4444" />
+    </linearGradient>
+  );
 }
 
 interface CurveEditorProps {
@@ -169,13 +182,7 @@ export function CurveEditor({ points, onChange, currentTemp }: CurveEditorProps)
           onClick={addPoint}
         >
           <defs>
-            <linearGradient id={gradientId} x1={PAD.left} x2={right} y1="0" y2="0" gradientUnits="userSpaceOnUse">
-              {/* Stops at 50, 65 and 80 °C on the 20-100 °C axis. */}
-              <stop offset="37.5%" stopColor="#22c55e" />
-              <stop offset="56.25%" stopColor="#eab308" />
-              <stop offset="75%" stopColor="#f97316" />
-              <stop offset="100%" stopColor="#ef4444" />
-            </linearGradient>
+            <CurveGradient id={gradientId} from={PAD.left} to={right} />
           </defs>
 
           <rect x={PAD.left} y={PAD.top} width={plotW} height={plotH} rx={4} className="cursor-crosshair fill-muted/40" />
@@ -244,7 +251,7 @@ export function CurveEditor({ points, onChange, currentTemp }: CurveEditorProps)
                 strokeWidth={1.5}
                 strokeDasharray="4 3"
               />
-              {pill(x(currentTemp), PAD.top - 27, `${currentTemp}°C`, tempBand(currentTemp).pill)}
+              {pill(x(currentTemp), PAD.top - 27, `${formatNumber(currentTemp)}°C`, tempBand(currentTemp).pill)}
               {currentSpeed !== null && (
                 <>
                   <circle cx={x(currentTemp)} cy={y(currentSpeed)} r={11} fill={tempBand(currentTemp).base} opacity={0.25} />

@@ -11,6 +11,7 @@ const scene = vi.hoisted(() => ({
   open: vi.fn(async () => {}),
   select: vi.fn(),
   setGroups: vi.fn(),
+  setAir: vi.fn(),
 }));
 vi.mock("@/modules/rack/stage", () => ({
   Stage: class {
@@ -22,6 +23,7 @@ vi.mock("@/modules/rack/stage", () => ({
     open = scene.open;
     select = scene.select;
     setGroups = scene.setGroups;
+    setAir = scene.setAir;
     setFans() {}
     setPadding() {}
     showBezels() {}
@@ -34,6 +36,7 @@ vi.mock("@/modules/rack/stage", () => ({
 vi.mock("@/api/client", () => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
+import { toast } from "sonner";
 import { del, get, post, put } from "@/api/client";
 import { groupColor, type FanLayout } from "@/modules/fanpilot/fanGroups";
 import RackView from "@/modules/rack/RackView";
@@ -50,6 +53,10 @@ const servers = [
   { id: "b", name: "Rack B", host: "192.0.2.11", vendor: "hpe", is_online: 1 },
 ];
 const onOpen = vi.fn();
+const twoGroups = () => [
+  { name: "Other fans", controls: [1, 2], profile_id: 7 },
+  { name: "Group 1", color: 0, controls: [0], speed: 40 },
+];
 let layout: FanLayout;
 let mode: string;
 
@@ -69,6 +76,13 @@ async function show(openId: string | null = null) {
 }
 
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
+/** Says which server it is, in the window with the fronts. */
+async function pickModel(name: RegExp) {
+  await userEvent.click(button(/Choose the model|Change/));
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name }));
+}
+const editor = (name: string) => screen.queryByRole("heading", { name });
+const groupName = () => screen.getByLabelText("Group name") as HTMLInputElement;
 const sent = () => vi.mocked(post).mock.calls;
 const pick = (part: string) => act(async () => (scene.events as StageEvents).onPickPart(part));
 const wideScreen = (wide: boolean) =>
@@ -170,7 +184,7 @@ describe("Rack", () => {
     await show("a");
     expect(screen.getByRole("status").textContent).toMatch(/3D/);
     await userEvent.click(button(/Fan 2/));
-    expect(button("Apply")).toBeTruthy();
+    expect(button("Create group")).toBeTruthy();
   });
 });
 
@@ -180,7 +194,10 @@ describe("Fans of the open server", () => {
     await pick("fan-2");
     expect(scene.select).toHaveBeenLastCalledWith(["fan-2"]);
     expect(sent()).toEqual([]);
-    await userEvent.click(button("Apply"));
+    expect(editor("New group")).toBeTruthy();
+    expect(groupName().value).toBe("Group 1");
+    expect(button(/^Fan 2/).getAttribute("aria-pressed")).toBe("true");
+    await userEvent.click(button("Create group"));
     expect(sent()).toEqual([["/api/modules/fanpilot/a/mode", {
       mode: "groups",
       groups: [
@@ -198,28 +215,144 @@ describe("Fans of the open server", () => {
     expect(sent()).toEqual([["/api/modules/fanpilot/a/mode", { mode: "manual", speed: 50 }]]);
   });
 
-  it("goes back to automatic", async () => {
-    mode = "manual";
+  it("goes back to automatic only when confirmed, and says that the groups are kept", async () => {
+    mode = "groups";
+    layout.groups = twoGroups();
     await show("a");
+    await userEvent.click(button("Back to automatic"));
+    expect(screen.getByRole("alert").textContent).toMatch(/groups stay saved/);
+    await userEvent.click(button("Cancel"));
+    expect(sent()).toEqual([]);
+    await userEvent.click(button("Back to automatic"));
     await userEvent.click(button("Back to automatic"));
     expect(sent()).toEqual([["/api/modules/fanpilot/a/mode", { mode: "auto" }]]);
   });
 
-  it("offers to recognise the fans before they can be chosen one by one", async () => {
+  it("brings the saved groups back, on their own or with a new one", async () => {
+    layout.groups = twoGroups();
+    await show("a");
+    await pick("fan-3");
+    expect(groupName().value).toBe("Group 2");
+    expect(screen.getByText("Active again with it: Group 1")).toBeTruthy();
+    await userEvent.click(button("Create group"));
+    await userEvent.click(button("Turn on again"));
+    expect(sent().map(([, body]) => body)).toEqual([
+      { mode: "groups", groups: [
+        { name: "Other fans", controls: [1], profile_id: 7 },
+        { name: "Group 1", color: 0, controls: [0], speed: 40 },
+        { name: "Group 2", color: 1, controls: [2], speed: 50 },
+      ] },
+      { mode: "groups", groups: twoGroups() },
+    ]);
+  });
+
+  it("chooses only the fan clicked before the fans are recognised, and keeps it while they are", async () => {
+    const { controls } = layout;
+    layout.controls = [];
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await show("a");
+      await pick("cpu-1");
+      expect(scene.select).toHaveBeenLastCalledWith(["cpu-1"]);
+      await pick("fan-2");
+      expect(scene.select).toHaveBeenLastCalledWith(["fan-2", "cpu-1"]);
+      // Nothing to set until the server's commands are known.
+      expect(screen.queryByRole("button", { name: "Create group" })).toBeNull();
+      layout.detection.running = { phase: "start", command: null, total: 3, fans: [], step_seconds: 15 };
+      await act(async () => button("Detect fans").click());
+      expect(sent()[0][0]).toBe("/api/modules/fanpilot/a/fans/detect");
+      expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+      layout.detection.running = null;
+      layout.controls = controls;
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      expect(scene.select).toHaveBeenLastCalledWith(["fan-2", "cpu-1"]);
+      await act(async () => button("Create group").click());
+      expect(sent()[1][1]).toMatchObject({
+        groups: [{ controls: [0, 2] }, { name: "Group 1", controls: [1], source_sensors: ["CPU Temp"] }],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["auto", "manual", "fanpilot", "groups"])("chooses only what is clicked, in %s mode", async (now) => {
+    mode = now;
+    layout.groups = twoGroups();
+    await show("a");
+    for (const part of ["fan-1", "fan-2", "fan-3", "cpu-1"]) {
+      await pick(part);
+      expect(scene.select).toHaveBeenLastCalledWith([part]);
+      await userEvent.click(button("Cancel"));
+      expect(scene.select).toHaveBeenLastCalledWith([]);
+    }
+  });
+
+  it("chooses only what is clicked before the server has said how its fans are commanded", async () => {
+    const answers = vi.mocked(get).getMockImplementation()!;
+    let answer = () => {};
+    const late = new Promise<void>((resolve) => (answer = resolve));
+    vi.mocked(get).mockImplementation((async (url: string) => {
+      if (url.endsWith("/fans")) await late;
+      return answers(url);
+    }) as typeof get);
+    await show("a");
+    await pick("cpu-1");
+    expect(scene.select).toHaveBeenLastCalledWith(["cpu-1"]);
+    await pick("fan-2");
+    expect(scene.select).toHaveBeenLastCalledWith(["fan-2", "cpu-1"]);
+    // Which command moves that fan is not known yet.
+    expect(screen.queryByRole("button", { name: /Create group|Apply|Detect fans/ })).toBeNull();
+    await act(async () => answer());
+    expect(scene.select).toHaveBeenLastCalledWith(["fan-2", "cpu-1"]);
+    await userEvent.click(button("Create group"));
+    expect(sent()[0][1]).toMatchObject({ groups: [{ controls: [0, 2] }, { controls: [1] }] });
+  });
+
+  it("says why one click chooses every fan of a server that moves them all together", async () => {
+    layout = { ...layout, supported: false, controls: [] };
+    await show("a");
+    await pick("fan-2");
+    expect(scene.select).toHaveBeenLastCalledWith(["fan-1", "fan-2", "fan-3"]);
+    expect(screen.getByText("This server gives every fan the same speed.")).toBeTruthy();
+  });
+
+  it("sets all the fans together without recognising them", async () => {
     layout.controls = [];
     await show("a");
-    await userEvent.click(button("Detect fans"));
-    expect(sent()[0][0]).toBe("/api/modules/fanpilot/a/fans/detect");
+    await pick("fan-2");
+    await userEvent.click(button("Set all together"));
+    expect(scene.select).toHaveBeenLastCalledWith(["fan-1", "fan-2", "fan-3"]);
+    await userEvent.click(button("Apply"));
+    expect(sent()).toEqual([["/api/modules/fanpilot/a/mode", { mode: "manual", speed: 50 }]]);
+  });
+
+  it("shows the air whose temperature the fans will follow", async () => {
+    const { a } = useSensorStore.getState().readings;
+    const degrees = (value: number) => ({ ...a["CPU Temp"], value });
+    useSensorStore.setState({
+      readings: { a: { ...a, "Inlet Temp": degrees(22), "Exhaust Temp": degrees(34) }, b: {} },
+    });
+    await show("a");
+    await pick("fan-1");
+    const intake = button(/Intake air.*22/);
+    await userEvent.click(intake);
+    expect(intake.getAttribute("aria-pressed")).toBe("true");
+    expect(scene.setAir).toHaveBeenLastCalledWith(["intake"]);
+    await userEvent.click(screen.getByRole("checkbox", { name: /Exhaust Temp/ }));
+    expect(scene.setAir).toHaveBeenLastCalledWith(["intake", "exhaust"]);
+    await userEvent.click(intake);
+    expect(scene.setAir).toHaveBeenLastCalledWith(["exhaust"]);
   });
 
   it("makes the chosen fans follow the processor clicked, with their own hysteresis", async () => {
     await show("a");
     for (const part of ["fan-1", "fan-2", "cpu-1"]) await pick(part);
     expect(scene.select).toHaveBeenLastCalledWith(["fan-1", "fan-2", "cpu-1"]);
-    const hysteresis = screen.getAllByLabelText("Hysteresis (°C)")[0];
+    await userEvent.click(button("Hysteresis 3 °C · limit 85 °C"));
+    const hysteresis = screen.getByLabelText("Hysteresis (°C)");
     await userEvent.clear(hysteresis);
     await userEvent.type(hysteresis, "6");
-    await userEvent.click(button("Apply"));
+    await userEvent.click(button("Create group"));
     expect(sent()[0][1]).toEqual({
       mode: "groups",
       groups: [
@@ -236,14 +369,11 @@ describe("Fans of the open server", () => {
 
   it("shows each group in its colour and gives the next one another", async () => {
     mode = "groups";
-    layout.groups = [
-      { name: "Other fans", controls: [1, 2], profile_id: 7 },
-      { name: "Group 1", color: 0, controls: [0], speed: 40 },
-    ];
+    layout.groups = twoGroups();
     await show("a");
     expect(scene.setGroups).toHaveBeenLastCalledWith([{ color: groupColor(0), parts: ["fan-1"] }]);
     await pick("fan-3");
-    await userEvent.click(button("Apply"));
+    await userEvent.click(button("Create group"));
     expect(sent()[0][1]).toEqual({
       mode: "groups",
       groups: [
@@ -254,13 +384,99 @@ describe("Fans of the open server", () => {
     });
   });
 
+  it("changes a group: its name and its fans, without making another", async () => {
+    mode = "groups";
+    layout.groups = [{ name: "Group 1", color: 0, controls: [0, 1], speed: 40 }, { name: "Group 2", color: 1, controls: [2], speed: 30 }];
+    await show("a");
+    await userEvent.click(button(/Group 1.*Fan 1, Fan 2/));
+    expect(editor("Edit Group 1")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Make a new group" })).toBeNull();
+    await pick("fan-2");
+    expect(editor("Edit Group 1")).toBeTruthy();
+    // The name of another group is refused.
+    await userEvent.clear(groupName());
+    await userEvent.type(groupName(), "Group 2");
+    expect(button("Save changes").disabled).toBe(true);
+    await userEvent.clear(groupName());
+    await userEvent.type(groupName(), " Processors ");
+    await userEvent.click(button("Save changes"));
+    expect(sent()[0][1]).toEqual({
+      mode: "groups",
+      groups: [
+        { name: "Processors", color: 0, controls: [0], speed: 40 },
+        { name: "Group 2", color: 1, controls: [2], speed: 30 },
+        { name: "Other fans", controls: [1], profile_id: 7 },
+      ],
+    });
+  });
+
+  it("makes another group from some fans of one, or goes back to changing it", async () => {
+    mode = "groups";
+    layout.groups = [{ name: "Group 1", color: 0, controls: [0, 1, 2], speed: 40 }];
+    await show("a");
+    await userEvent.click(button(/Group 1.*Fan 1, Fan 2, Fan 3/));
+    await pick("fan-3");
+    await userEvent.click(button("Make a new group"));
+    expect(editor("New group")).toBeTruthy();
+    await userEvent.click(button("Edit Group 1"));
+    expect(scene.select).toHaveBeenLastCalledWith(["fan-1", "fan-2", "fan-3"]);
+    await pick("fan-3");
+    await userEvent.click(button("Make a new group"));
+    await userEvent.click(button("Create group"));
+    expect(sent()[0][1]).toEqual({
+      mode: "groups",
+      groups: [
+        { name: "Group 1", color: 0, controls: [2], speed: 40 },
+        { name: "Group 2", color: 1, controls: [0, 1], speed: 40 },
+      ],
+    });
+  });
+
+  it("deletes a group when confirmed, and leaves its fans to the others", async () => {
+    mode = "groups";
+    layout.groups = [...twoGroups().map((g) => (g.color === 0 ? g : { ...g, controls: [1] })), { name: "Group 2", color: 1, controls: [2], speed: 30 }];
+    await show("a");
+    const remove = async (name: RegExp) => {
+      await userEvent.click(button(name));
+      await userEvent.click(button("Delete group"));
+      await userEvent.click(button("Delete group"));
+    };
+    await remove(/Group 1.*Fan 1/);
+    expect(sent()[0][1]).toEqual({
+      mode: "groups",
+      groups: [{ name: "Other fans", controls: [0, 1], profile_id: 7 }, { name: "Group 2", color: 1, controls: [2], speed: 30 }],
+    });
+    // Without other groups, all the fans are together.
+    cleanup();
+    layout.groups = twoGroups();
+    await show("a");
+    await remove(/Group 1.*Fan 1/);
+    expect(sent()[1][1]).toEqual({
+      mode: "groups", groups: [{ name: "All fans", color: 0, controls: [], profile_id: 7 }],
+    });
+  });
+
+  it("starts a group from its button, and Escape closes it before the server", async () => {
+    await show("a");
+    await userEvent.click(button("New group"));
+    expect(button("Create group").disabled).toBe(true);
+    await userEvent.click(button(/^Fan 1/));
+    expect(button("Create group").disabled).toBe(false);
+    await userEvent.keyboard("{Escape}");
+    expect(editor("New group")).toBeNull();
+    expect(onOpen).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    expect(onOpen).toHaveBeenCalledWith(null);
+  });
+
   it("does not offer to tell a single fan apart, but lets it follow a processor", async () => {
     layout.controls = [];
     const { "Fan 1": fan, "CPU Temp": cpu } = useSensorStore.getState().readings.a;
     useSensorStore.setState({ readings: { a: { "Fan 4": fan, "CPU 1": cpu, "CPU 2": cpu }, b: {} } });
     await show("a");
     expect(screen.queryByRole("button", { name: "Detect fans" })).toBeNull();
-    expect(screen.getByText(/only one fan/)).toBeTruthy();
+    await userEvent.click(button("About Fans"));
+    expect(screen.getByRole("tooltip").textContent).toMatch(/only one fan/);
     await pick("cpu-2");
     await userEvent.click(button("Apply"));
     expect(sent()[0][1]).toEqual({
@@ -284,8 +500,7 @@ describe("Fans of the open server", () => {
   it("keeps the drawing chosen for a server whose name does not tell its version", async () => {
     vi.mocked(put).mockResolvedValue({ success: true });
     await show("b");
-    await screen.findByRole("option", { name: "PowerEdge R720, 8 × 3.5″" });
-    await userEvent.selectOptions(screen.getByLabelText("Server model"), "poweredge-r720");
+    await pickModel(/^PowerEdge R720 ?8 × 3.5″/);
     expect(put).toHaveBeenCalledWith("/api/system/app-config/rack.models", {
       value: JSON.stringify({ b: "poweredge-r720" }),
     });
@@ -295,17 +510,73 @@ describe("Fans of the open server", () => {
   it("takes the type and name of a server that has no drawing", async () => {
     vi.mocked(put).mockResolvedValue({ success: true });
     await show("a");
-    await userEvent.selectOptions(screen.getByLabelText("Server model"), "Another server, not in this list");
-    await userEvent.selectOptions(screen.getByLabelText("Type"), "Tower");
+    await pickModel(/^Tower$/);
     await userEvent.type(screen.getByLabelText("Model name"), "My tower ");
-    expect(put).toHaveBeenCalledTimes(2);
+    expect(put).toHaveBeenCalledTimes(1);
     await userEvent.tab();
-    expect(put).toHaveBeenCalledTimes(3);
+    expect(put).toHaveBeenCalledTimes(2);
     expect(put).toHaveBeenLastCalledWith("/api/system/app-config/rack.models", {
       value: JSON.stringify({ a: { name: "My tower", units: 5 } }),
     });
-    expect(screen.getByText("My tower")).toBeInTheDocument();
+    expect(screen.getAllByText("My tower")).not.toHaveLength(0);
     expect(screen.getByText(/not available in 3D yet/)).toBeInTheDocument();
+  });
+
+  it("keeps the answer of one server off the page of another", async () => {
+    const answers = vi.mocked(get).getMockImplementation()!;
+    vi.mocked(get).mockImplementation((async (url: string) => {
+      const [, id, what] = url.match(/fanpilot\/([ab])\/(status|fans)$/) ?? [];
+      if (!id) return answers(url);
+      const groups = [{ name: `Of ${id}`, color: 0, controls: [0, 1], speed: id === "a" ? 20 : 90 }];
+      if (what === "fans") return { ...structuredClone(layout), groups };
+      return { mode: "groups", profile: null, current_speed_pct: null,
+        groups: groups.map((g) => ({ name: g.name, speed_pct: g.speed })) };
+    }) as typeof get);
+    useServerStore.setState({ servers: servers.map((s) => ({ ...s, vendor: "dell" })) as unknown as Server[] });
+    useSensorStore.setState((s) => ({ readings: { ...s.readings, b: s.readings.a } }));
+    let answer = () => {};
+    vi.mocked(post).mockImplementationOnce(
+      () => new Promise((ok) => { answer = () => ok({ success: true }); }) as never
+    );
+    const go = await show("a");
+    await userEvent.click(button(/Of a.*Fan 1, Fan 2/));
+    await userEvent.click(button("Save changes"));
+    await go(null);
+    await go("b");
+    await userEvent.click(button(/Of b.*Fan 1, Fan 2/));
+    await act(async () => answer());
+    expect(screen.queryByRole("button", { name: /Of a/ })).toBeNull();
+    expect(editor("Edit Of b")).not.toBeNull();
+    expect((screen.getByRole("slider") as HTMLInputElement).value).toBe("90");
+    expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/^Rack A: /));
+  });
+
+  it("shows no group until it knows the profiles they follow", async () => {
+    mode = "groups";
+    layout.groups = [{ name: "CPU fans", color: 0, controls: [0, 1], profile_id: 7 }];
+    const answers = vi.mocked(get).getMockImplementation()!;
+    let broken = true;
+    vi.mocked(get).mockImplementation((async (url: string) => {
+      if (broken && url.endsWith("/profiles")) throw new Error("API error: 500");
+      return answers(url);
+    }) as typeof get);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    await show("a");
+    expect(screen.queryByRole("button", { name: /CPU fans/ })).toBeNull();
+    broken = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    vi.useRealTimers();
+    expect(button(/CPU fans.*Fan 1, Fan 2/)).toHaveTextContent("Balanced");
+  });
+
+  it("keeps the second of two choices when the first is refused", async () => {
+    await show("b");
+    useRackModelsStore.setState({ chosen: {}, hydrated: true });
+    vi.mocked(put).mockRejectedValueOnce(new Error("refused")).mockResolvedValue({ success: true });
+    const { choose } = useRackModelsStore.getState();
+    const [first] = await Promise.allSettled([choose("a", "poweredge-r720"), choose("b", "poweredge-r710")]);
+    expect(first.status).toBe("rejected");
+    expect(useRackModelsStore.getState().chosen).toEqual({ b: "poweredge-r710" });
   });
 
   it("does not write the list of drawings when it could not be read", async () => {
@@ -320,10 +591,10 @@ describe("Fans of the open server", () => {
     wideScreen(false);
     await show("a");
     await userEvent.click(button(/Fan 1/));
-    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
-    await userEvent.click(button("Set speed"));
-    await userEvent.click(button("Apply"));
-    expect(within(document.body).queryByRole("button", { name: "Apply" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create group" })).toBeNull();
+    await userEvent.click(button("Continue"));
+    await userEvent.click(button("Create group"));
+    expect(within(document.body).queryByRole("button", { name: "Create group" })).toBeNull();
     expect(sent()).toHaveLength(1);
   });
 });

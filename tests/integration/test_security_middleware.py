@@ -169,7 +169,9 @@ def test_empty_and_non_string_trusted_entries_are_dropped_at_load():
 
 def test_defensive_headers_are_on_an_api_response(client):
     resp = client.get("/api/health")
-    assert resp.headers["content-security-policy"] == "frame-ancestors 'none'"
+    policy = resp.headers["content-security-policy"].split("; ")
+    assert "script-src 'self'" in policy  # no inline script, no other host
+    assert "frame-ancestors 'none'" in policy
     assert resp.headers["x-frame-options"] == "DENY"
     assert resp.headers["x-content-type-options"] == "nosniff"
     assert resp.headers["referrer-policy"] == "no-referrer"

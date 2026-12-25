@@ -164,8 +164,15 @@ class WebSocketManager:
         self._last_reachable.pop(server_id, None)
 
     async def broadcast_alert(
-        self, server_id: str, severity: str, sensor: str, message: str, value: float
+        self, server_id: str, severity: str, sensor: str, message: str, value: float | None,
+        code: str = "", **words,
     ) -> None:
+        """Show an alert in the open browsers.
+
+        ``code``: the page has this text in the language of each reader (``alert.text.<code>``),
+        filled in with ``words``. ``message`` is the same in English; the events of a server's log
+        have only that, in the BMC's own words.
+        """
         await self.broadcast({
             "type": "alert",
             "server_id": server_id,
@@ -173,6 +180,8 @@ class WebSocketManager:
             "sensor": sensor,
             "message": message,
             "value": value,
+            "code": code,
+            "words": words,
         })
 
     @property

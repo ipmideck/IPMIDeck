@@ -117,6 +117,17 @@ describe("Servers page", () => {
     expect(within(card("Rack B")).getByText(/^(Offline|power.offline)$/)).toBeTruthy();
   });
 
+  it("says the BMC drives the fans of a server nothing is announced about, unless FanPilot is on", async () => {
+    // Every other mode is announced as soon as it is applied: one with FanPilot on is about to be.
+    const all = servers.map((s) => ({ ...s, fanpilot_enabled: s.id === "c" })) as unknown as Server[];
+    vi.mocked(get).mockImplementation((async (url: string) =>
+      url === "/api/servers" ? { servers: all } : { counts: {}, total: 0 }) as typeof get);
+    useServerStore.setState({ servers: all });
+    await show();
+    expect(value("Rack B", /FanPilot|nav.fanpilot/)).toMatch(/BMC Auto|widget.bmcAuto/i);
+    expect(value("Rack C", /FanPilot|nav.fanpilot/)).toBe("—");
+  });
+
   it("does not take a board voltage out of range for a broken power supply", async () => {
     await show();
     const supplies = value("Rack A", /Power supplies|servers.powerSupplies/);

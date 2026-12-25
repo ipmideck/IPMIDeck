@@ -24,7 +24,7 @@ async def get_sel(
     server_id: str,
     severity: str | None = None,
     search: str | None = None,
-    limit: int = Query(100, le=1000),
+    limit: int = Query(100, ge=1, le=1000),
 ):
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
 

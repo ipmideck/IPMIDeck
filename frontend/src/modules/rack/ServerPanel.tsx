@@ -1,13 +1,12 @@
 import { useTranslation } from "react-i18next";
 import { AlertOctagon, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
+import { formatNumber } from "@/lib/number";
 import { cn } from "@/lib/utils";
 import { FIELD } from "@/modules/fanpilot/GroupSetting";
-import { FanList } from "@/modules/rack/FanControls";
-import { ModelFields, modelName } from "@/modules/rack/ModelFields";
+import { ModelFields } from "@/modules/rack/ModelFields";
 import type { PartSensors, Readings, Supply } from "@/modules/rack/partReadings";
 import { ReadingValue } from "@/modules/rack/ReadingValue";
-import type { FanControlState } from "@/modules/rack/useFanControl";
 import type { ServerModel } from "@/modules/rack/useServerModels";
 import { sensorNamesForType, unitLabel } from "@/modules/sensors/sensorUtils";
 import { SERVER_STATE, type ServerSummary } from "@/modules/sensors/serverSummary";
@@ -15,7 +14,7 @@ import { useRackModelsStore } from "@/stores/rack-models-store";
 
 /** "218 V · 0.4 A" */
 export const supplyText = ({ voltage, current }: Supply) =>
-  [voltage !== null && `${voltage} V`, current !== null && `${current} A`].filter(Boolean).join(" · ");
+  [voltage !== null && `${formatNumber(voltage)} V`, current !== null && `${formatNumber(current)} A`].filter(Boolean).join(" · ");
 
 export const SUPPLY_STATE = {
   ok: { Icon: CheckCircle2, tone: "text-success", labelKey: "widget.psuStatusOk" },
@@ -38,22 +37,21 @@ function Values({ names, readings }: { names: string[]; readings: Readings }) {
     return (
       <Line key={name} label={name}>
         <ReadingValue status={status} className="font-medium">
-          {value === null || value === undefined ? "—" : `${value} ${unitLabel(unit)}`}
+          {value === null || value === undefined ? "—" : `${formatNumber(value)} ${unitLabel(unit)}`}
         </ReadingValue>
       </Line>
     );
   });
 }
 
-/** Everything about the server taken out of the rack. */
-export function ServerPanel({ summary, model, sensors, readings, control, online, headingRef }: {
+/** Everything about the server taken out of the rack. Its fans, given as children, come first. */
+export function ServerPanel({ summary, model, sensors, readings, headingRef, children }: {
   summary: ServerSummary;
   model: ServerModel;
   sensors: PartSensors;
   readings: Readings;
-  control: FanControlState;
-  online: boolean;
   headingRef: React.RefObject<HTMLHeadingElement>;
+  children?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const { server, state, watts } = summary;
@@ -79,7 +77,7 @@ export function ServerPanel({ summary, model, sensors, readings, control, online
         {!model.drawn && <p className="text-sm text-muted-foreground">{t("rack.plainModel")}</p>}
       </header>
 
-      <FanList control={control} readings={readings} online={online} />
+      {children}
 
       {temperatures.length > 0 && (
         <section aria-labelledby="rack-temperatures">
@@ -129,7 +127,7 @@ function ModelChoice({ serverId, model }: { serverId: string; model: ServerModel
       <ModelFields
         pick={pick}
         onPick={(next) => void choose(serverId, next).catch(() => toast.error(t("rack.drawingNotSaved")))}
-        automatic={model.drawn && model.spec.id !== pick ? modelName(model.spec) : undefined}
+        automatic={model.drawn ? model.spec.id : undefined}
         lateName
         inputClass={cn(FIELD, "w-full")}
         labelClass="mb-1 block font-semibold"

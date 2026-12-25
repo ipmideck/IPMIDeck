@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next";
 import { useSensorStore } from "@/stores/sensor-store";
 import { useBackendOnline } from "@/stores/connection-store";
+import { formatNumber } from "@/lib/number";
 import { cn } from "@/lib/utils";
 import { AnchoredMenu } from "@/components/common/AnchoredMenu";
 import { naturalCompare, unitLabel } from "@/modules/sensors/sensorUtils";
@@ -135,7 +136,7 @@ function SensorPickerMenu({
             >
               <span className="truncate">{name}</span>
               <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                {r?.value != null ? `${r.value} ${unitLabel(r.unit)}` : "—"}
+                {r?.value != null ? `${formatNumber(r.value)} ${unitLabel(r.unit)}` : "—"}
               </span>
             </button>
           );
@@ -279,7 +280,7 @@ export function MetricWidget({ serverId, sensorName, label, onSelectSensor }: Me
           <div className="font-mono text-3xl font-bold leading-none tracking-tight text-foreground">
             {value !== null && value !== undefined ? (
               <>
-                {Number.isInteger(value) ? value : value.toFixed(1)}
+                {formatNumber(value, Number.isInteger(value) ? 0 : 1)}
                 <span className="ml-0.5 text-base font-normal text-muted-foreground">{unitLabel(unit)}</span>
               </>
             ) : (

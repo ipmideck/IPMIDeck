@@ -144,7 +144,7 @@ export function StageFrame({ view, full, label, open, onBack, notes, footer, cla
     >
       <div ref={holder} role="img" aria-label={label} className="absolute inset-0" />
       {(!ready || opening) && (
-        <p role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center text-sm text-muted-foreground">
+        <p role="status" className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6 text-center text-sm text-muted-foreground">
           {ready ? (
             <span className="rounded-md border border-border bg-card/95 px-3 py-2 shadow-sm">{t("rack.opening")}</span>
           ) : (

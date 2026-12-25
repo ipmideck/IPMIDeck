@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { post, get, put } from "@/api/client";
-import { useServerStore } from "@/stores/server-store";
+import { bootstrapAppData } from "@/lib/bootstrap";
 import { useAuthStore } from "@/stores/auth-store";
 import { LanguageSelect } from "@/components/LanguageSelect";
 import { IpmitoolBanner } from "@/components/IpmitoolBanner";
@@ -11,7 +11,7 @@ import { accepted, refusalText } from "@/lib/refusal";
 import { cn } from "@/lib/utils";
 import { VENDORS, TIER_LABEL_KEY } from "@/lib/vendors";
 import { ModelFields } from "@/modules/rack/ModelFields";
-import type { ModelPick } from "@/modules/rack/models";
+import type { ModelPick } from "@/modules/rack/drawn";
 import { useRackModelsStore } from "@/stores/rack-models-store";
 import {
   ServerCog,
@@ -46,8 +46,6 @@ export default function SetupPage() {
   const navigate = useNavigate();
   // STEPS resolved in render so step labels update on language change.
   const STEPS = STEP_KEYS.map((k) => t(`setup.steps.${k}`));
-  const setServers = useServerStore((s) => s.setServers);
-  const setContextServer = useServerStore((s) => s.setContextServer);
   const [step, setStep] = useState(0);
   // Once the account exists (created here, or before a page reload) the wizard skips its step:
   // the server would refuse a second one, and credentials typed there would not be the real ones.
@@ -77,6 +75,8 @@ export default function SetupPage() {
   const [serverError, setServerError] = useState("");
   const [serverLoading, setServerLoading] = useState(false);
   const [testResult, setTestResult] = useState<"success" | "fail" | null>(null);
+  // It is about what was typed when it was asked.
+  useEffect(() => setTestResult(null), [serverHost, serverPort, serverUser, serverPass]);
   // The server's localized reason, kept only when it names something the operator can fix on
   // this machine; every other failure keeps the generic message.
   const [testFailReason, setTestFailReason] = useState<string | null>(null);
@@ -185,16 +185,8 @@ export default function SetupPage() {
   // The new server enters the app's list only here: the route guard sends /setup to the
   // dashboard as soon as a server is known, which would skip the last step.
   async function openDashboard() {
-    try {
-      const data = await get<{ servers: any[] }>("/api/servers");
-      setServers(data.servers);
-      if (data.servers[0]?.id) {
-        setContextServer(data.servers[0].id);
-      }
-      navigate("/");
-    } catch {
-      window.location.assign("/");
-    }
+    await bootstrapAppData();
+    navigate("/");
   }
 
   async function handleTestConnection() {
@@ -532,15 +524,39 @@ export default function SetupPage() {
         {/* Step 2: Add Server */}
         {step === 2 && (
           <div className="flex w-full flex-col items-center text-center">
-            <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10">
-              <Server className="h-8 w-8 text-link" />
-            </div>
             <h1 className="text-xl font-bold">{t("setup.server.title")}</h1>
             <p className="mt-2 max-w-sm text-sm text-muted-foreground">
               {t("setup.server.subtitle")}
             </p>
 
             <div className="mt-6 w-full max-w-md space-y-3 text-left">
+              <ModelFields
+                pick={serverModel}
+                onPick={(pick, vendor = serverVendor) => {
+                  setServerModel(pick);
+                  setServerVendor(vendor);
+                }}
+                inputClass={cn(fieldClass, "px-3 py-2")}
+                labelClass="mb-1 block text-xs font-medium text-muted-foreground"
+              >
+                <div>
+                  <label htmlFor="setup-server-vendor" className="mb-1 block text-xs font-medium text-muted-foreground">
+                    {t("setup.server.vendor")}
+                  </label>
+                  <select
+                    id="setup-server-vendor"
+                    value={serverVendor}
+                    onChange={(e) => setServerVendor(e.target.value)}
+                    className={cn(fieldClass, "px-3 py-2")}
+                  >
+                    {VENDORS.map((v) => (
+                      <option key={v.value} value={v.value}>
+                        {`${t(v.labelKey)} — ${t(TIER_LABEL_KEY[v.tier])}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </ModelFields>
               <div>
                 <label htmlFor="setup-server-name" className="mb-1 block text-xs font-medium text-muted-foreground">
                   {t("setup.server.name")}
@@ -612,37 +628,6 @@ export default function SetupPage() {
                   className={cn(fieldClass, "px-3 py-2")}
                 />
               </div>
-              <ModelFields
-                pick={serverModel}
-                onPick={(pick, vendor = serverVendor) => {
-                  setServerModel(pick);
-                  setServerVendor(vendor);
-                }}
-                inputClass={cn(fieldClass, "px-3 py-2")}
-                labelClass="mb-1 block text-xs font-medium text-muted-foreground"
-              >
-              <div>
-                <label htmlFor="setup-server-vendor" className="mb-1 block text-xs font-medium text-muted-foreground">
-                  {t("setup.server.vendor")}
-                </label>
-                <select
-                  id="setup-server-vendor"
-                  value={serverVendor}
-                  onChange={(e) => {
-                    setServerVendor(e.target.value);
-                    // A server that has a drawing is of its own maker.
-                    if (typeof serverModel === "string") setServerModel(null);
-                  }}
-                  className={cn(fieldClass, "px-3 py-2")}
-                >
-                  {VENDORS.map((v) => (
-                    <option key={v.value} value={v.value}>
-                      {`${t(v.labelKey)} — ${t(TIER_LABEL_KEY[v.tier])}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              </ModelFields>
 
               <button
                 type="button"

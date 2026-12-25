@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { AlertOctagon, AlertTriangle, ExternalLink } from "lucide-react";
 import { ServerDot } from "@/components/common/ServerDot";
 import { useServerStore } from "@/stores/server-store";
+import { formatNumber } from "@/lib/number";
 import { switchServer } from "@/lib/switchServer";
 import { cn, HEADER_ICON_BUTTON } from "@/lib/utils";
 import { SERVER_STATE, useServerSummaries } from "@/modules/sensors/serverSummary";
@@ -92,7 +93,7 @@ export function ServersWidget() {
                     </span>
                   </td>
                   <td className="py-0 text-right font-mono tabular-nums" title={hottest?.name}>
-                    {hottest ? `${hottest.value.toFixed(1)} ${unitLabel(hottest.unit)}` : "—"}
+                    {hottest ? `${formatNumber(hottest.value, 1)} ${unitLabel(hottest.unit)}` : "—"}
                   </td>
                   <td className="py-0 text-right font-mono tabular-nums">
                     {watts != null ? `${Math.round(watts)} W` : "—"}

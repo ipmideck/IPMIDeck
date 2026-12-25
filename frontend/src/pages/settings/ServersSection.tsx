@@ -5,7 +5,7 @@ import { Loader2, Pencil, PlugZap, Plus, Trash2, Wifi, WifiOff } from "lucide-re
 import { useServerStore, type Server } from "@/stores/server-store";
 import { get, post, put, del } from "@/api/client";
 import { toast } from "sonner";
-import { refusalText } from "@/lib/refusal";
+import { accepted, refusalText } from "@/lib/refusal";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/common/EmptyState";
 import { InlineConfirm } from "@/components/common/InlineConfirm";
@@ -13,7 +13,9 @@ import { Switch } from "@/components/common/Switch";
 import { Server as ServerIcon } from "lucide-react";
 import { VENDORS, TIER_LABEL_KEY, isFanCapable, VENDOR_VALUES } from "@/lib/vendors";
 import { ModelFields } from "@/modules/rack/ModelFields";
-import type { ModelPick } from "@/modules/rack/models";
+import { ServerFront } from "@/modules/rack/ServerFront";
+import { useFronts } from "@/modules/rack/useIdentities";
+import type { ModelPick } from "@/modules/rack/drawn";
 import { useRackModelsStore } from "@/stores/rack-models-store";
 import { useSettings } from "./SettingsContext";
 import {
@@ -59,6 +61,7 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const [adding, setAdding] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(NEW_SERVER);
   const [testing, setTesting] = useState<string | null>(null);
@@ -91,6 +94,7 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
   useEffect(() => { loadServers(); }, []);
   useEffect(() => void hydrate(), [hydrate]);
 
+  const fronts = useFronts(servers);
   const saveModel = async (id: string | undefined, pick: ModelPick | null | undefined) => {
     if (!id || pick === undefined || pick === (chosen[id] ?? null)) return;
     await choose(id, pick).catch(() => toast.error(t("rack.drawingNotSaved")));
@@ -189,6 +193,7 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
       toast.error(t("settings.credentialsRequired"));
       return;
     }
+    setAdding(true);
     try {
       const res = await post<{ success: boolean; error?: string; server_id?: string }>("/api/servers", {
         name: form.name || form.host,
@@ -210,6 +215,8 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
       }
     } catch {
       toast.error(t("settings.serverAddFailed"));
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -298,12 +305,14 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
   };
 
   // FanPilot config mutations.
+  const saveSetting = (key: string, value: unknown) =>
+    accepted(put(`/api/system/app-config/fanpilot.${key}`, { value }));
   const toggleAutoRecover = async () => {
     const next = !autoRecover;
     setAutoRecover(next);
     setFanpilotSaving(true);
     try {
-      await put("/api/system/app-config/fanpilot.auto_recover_on_offline", { value: next });
+      await saveSetting("auto_recover_on_offline", next);
     } catch {
       setAutoRecover(!next);
       toast.error(t("settings.fanpilot.saveFailed"));
@@ -314,7 +323,7 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
 
   const onSaveResumeThreshold = async () => {
     try {
-      await put("/api/system/app-config/fanpilot.resume_threshold_seconds", { value: Math.round(resumeHours * 3600) });
+      await saveSetting("resume_threshold_seconds", Math.round(resumeHours * 3600));
       setResumeSavedHours(resumeHours);
       toast.success(t("settings.fanpilot.resumeThresholdSaved"));
     } catch {
@@ -328,7 +337,7 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
     setFailsafeMode(mode);
     setFanpilotSaving(true);
     try {
-      await put("/api/system/app-config/fanpilot.failsafe_mode", { value: mode });
+      await saveSetting("failsafe_mode", mode);
     } catch {
       setFailsafeMode(prev);
       toast.error(t("settings.fanpilot.saveFailed"));
@@ -339,7 +348,7 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
 
   const onSaveFailsafeSpeed = async () => {
     try {
-      await put("/api/system/app-config/fanpilot.failsafe_speed", { value: failsafeSpeed });
+      await saveSetting("failsafe_speed", failsafeSpeed);
       setFailsafeSpeedSaved(failsafeSpeed);
       toast.success(t("settings.fanpilot.failsafeSpeedSaved"));
     } catch {
@@ -355,6 +364,24 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
     const pick = f.pick === undefined ? (edit && editingId && chosen[editingId]) || null : f.pick;
     return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <ModelFields
+        pick={pick}
+        onPick={(next, vendor = f.vendor) => set({ ...f, pick: next, vendor })}
+        automatic={(edit && editingId && fronts[editingId]?.id) || undefined}
+        className="sm:col-span-2"
+        inputClass={inputClass}
+        labelClass="mb-1 block text-xs font-medium text-muted-foreground"
+      >
+        <Field label={t("setup.server.vendor")}>
+          <select value={f.vendor} onChange={(e) => set({ ...f, vendor: e.target.value })} className={inputClass}>
+            {VENDORS.map((v) => (
+              <option key={v.value} value={v.value}>
+                {`${t(v.labelKey)} — ${t(TIER_LABEL_KEY[v.tier])}`}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </ModelFields>
       <Field label={t("setup.server.name")}>
         <input placeholder={t("setup.server.namePlaceholder")} value={f.name} onChange={(e) => set({ ...f, name: e.target.value })} autoComplete="off" className={inputClass} />
       </Field>
@@ -368,27 +395,6 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
         {/* new-password: the browser must not offer the IPMIDeck login password for a BMC. */}
         <input type="password" placeholder={edit ? t("settings.editPasswordPlaceholder") : undefined} value={f.password} onChange={(e) => set({ ...f, password: e.target.value })} autoComplete="new-password" className={inputClass} />
       </Field>
-      <ModelFields
-        pick={pick}
-        onPick={(next, vendor = f.vendor) => set({ ...f, pick: next, vendor })}
-        inputClass={inputClass}
-        labelClass="mb-1 block text-xs font-medium text-muted-foreground"
-      >
-        <Field label={t("setup.server.vendor")}>
-          <select
-            value={f.vendor}
-            // A server that has a drawing is of its own maker.
-            onChange={(e) => set({ ...f, vendor: e.target.value, pick: typeof pick === "string" ? null : f.pick })}
-            className={inputClass}
-          >
-            {VENDORS.map((v) => (
-              <option key={v.value} value={v.value}>
-                {`${t(v.labelKey)} — ${t(TIER_LABEL_KEY[v.tier])}`}
-              </option>
-            ))}
-          </select>
-        </Field>
-      </ModelFields>
       <Field label={t("settings.descriptionLabel")} className="sm:col-span-2">
         <input value={f.description} onChange={(e) => set({ ...f, description: e.target.value })} autoComplete="off" className={inputClass} />
       </Field>
@@ -425,7 +431,7 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
             {renderServerForm(form, setForm)}
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setShowForm(false)} className={secondaryBtnClass}>{t("settings.cancel")}</button>
-              <button type="submit" disabled={!online} title={offlineTip} className={primaryBtnClass}>
+              <button type="submit" disabled={!online || adding} title={offlineTip} className={primaryBtnClass}>
                 {t("settings.addServer")}
               </button>
             </div>
@@ -444,57 +450,60 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
           <div className="space-y-2">
             {servers.map((s) => (
               <div key={s.id}>
-                {/* On a phone the buttons wrap under the name, so the name keeps its room. */}
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border p-3">
-                  <div className="min-w-0 flex-1 basis-40">
-                    <div className="truncate text-sm font-medium">{s.name}</div>
+                {/* On a phone the state and the buttons go under the picture. */}
+                <div className="flex flex-wrap gap-x-5 gap-y-3 rounded-md border border-border p-4">
+                  <div className="min-w-0 flex-1 basis-72">
+                    <div className="truncate text-sm font-semibold">{s.name}</div>
                     <div className="truncate font-mono text-xs text-muted-foreground">{s.host}</div>
+                    {fronts[s.id] && <ServerFront {...fronts[s.id]} className="mt-3" />}
                   </div>
-                  {/* Status: colour, icon shape and text, never colour alone. */}
-                  <span
-                    className={cn(
-                      "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium",
-                      s.is_online ? "bg-success/10 text-success" : "bg-danger/10 text-danger",
-                    )}
-                  >
-                    {s.is_online
-                      ? <Wifi className="h-3 w-3" aria-hidden="true" />
-                      : <WifiOff className="h-3 w-3" aria-hidden="true" />}
-                    <span>{s.is_online ? t("settings.aria.serverOnline") : t("settings.aria.serverOffline")}</span>
-                  </span>
-                  <div className="ml-auto flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => testServer(s.id)}
-                      disabled={testing === s.id || !online}
-                      title={offlineTip}
-                      className={cn(iconBtnClass, "gap-1.5 px-2.5 text-xs font-medium")}
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 max-sm:w-full sm:flex-col sm:items-end">
+                    {/* Status: colour, icon shape and text, never colour alone. */}
+                    <span
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium",
+                        s.is_online ? "bg-success/10 text-success" : "bg-danger/10 text-danger",
+                      )}
                     >
-                      {testing === s.id
-                        ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                        : <PlugZap className="h-4 w-4" aria-hidden="true" />}
-                      {t("settings.aria.testConnection")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => (editingId === s.id ? setEditingId(null) : startEdit(s))}
-                      aria-expanded={editingId === s.id}
-                      aria-label={t("settings.aria.editServer")}
-                      title={t("settings.aria.editServer")}
-                      className={iconBtnClass}
-                    >
-                      <Pencil className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setEditingId(null); setDeletingId(s.id); }}
-                      disabled={!online}
-                      title={offlineTip ?? t("settings.aria.deleteServer")}
-                      aria-label={t("settings.aria.deleteServer")}
-                      className={cn(iconBtnClass, "text-danger hover:bg-danger/10")}
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                      {s.is_online
+                        ? <Wifi className="h-3 w-3" aria-hidden="true" />
+                        : <WifiOff className="h-3 w-3" aria-hidden="true" />}
+                      <span>{s.is_online ? t("settings.aria.serverOnline") : t("settings.aria.serverOffline")}</span>
+                    </span>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => testServer(s.id)}
+                        disabled={testing === s.id || !online}
+                        title={offlineTip}
+                        className={cn(iconBtnClass, "gap-1.5 px-2.5 text-xs font-medium")}
+                      >
+                        {testing === s.id
+                          ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                          : <PlugZap className="h-4 w-4" aria-hidden="true" />}
+                        {t("settings.aria.testConnection")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => (editingId === s.id ? setEditingId(null) : startEdit(s))}
+                        aria-expanded={editingId === s.id}
+                        aria-label={t("settings.aria.editServer")}
+                        title={t("settings.aria.editServer")}
+                        className={iconBtnClass}
+                      >
+                        <Pencil className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setEditingId(null); setDeletingId(s.id); }}
+                        disabled={!online}
+                        title={offlineTip ?? t("settings.aria.deleteServer")}
+                        aria-label={t("settings.aria.deleteServer")}
+                        className={cn(iconBtnClass, "text-danger hover:bg-danger/10")}
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
                 </div>
 

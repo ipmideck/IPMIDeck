@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Check, Fan, Plus, ScanSearch } from "lucide-react";
+import { InfoTip } from "@/components/common/InfoTip";
 import { cn } from "@/lib/utils";
 import { DetectionProgress } from "@/modules/fanpilot/DetectionProgress";
 import {
   isWholeGroup,
   moveFans,
   newGroup,
+  speedOf,
   type FanControl,
   type FanGroup,
   type FanLayout,
@@ -23,7 +25,7 @@ const BUTTON =
 interface FanGroupsPanelProps {
   layout: FanLayout;
   groups: FanGroup[];
-  /** What each group is doing now, in the same order. Null while the groups are being edited. */
+  /** What each group is doing now. Null while the groups are being edited. */
   live: GroupSpeed[] | null;
   /** A temperature is over its limit and every fan is held at 100%. */
   hot: boolean;
@@ -33,11 +35,15 @@ interface FanGroupsPanelProps {
   onChange: (groups: FanGroup[]) => void;
   onDetect: () => void;
   onStop: () => void;
+  /** Opens the curve of a profile. */
+  onEditCurve: (profileId: string) => void;
+  className?: string;
 }
 
 /** Fans that can be set apart from each other, divided into groups that each follow something. */
 export function FanGroupsPanel({
   layout, groups, live, hot, profiles, readings, online, onChange, onDetect, onStop,
+  onEditCurve, className,
 }: FanGroupsPanelProps) {
   const { t } = useTranslation();
   const [selected, setSelected] = useState<number[]>([]);
@@ -77,11 +83,19 @@ export function FanGroupsPanel({
   const oneFan = fanSensors(readings).length === 1;
 
   return (
-    <section aria-labelledby="fan-groups-title" className="rounded-lg border border-border bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 pt-3">
-        <h2 id="fan-groups-title" className="text-lg font-bold leading-tight">
-          {t("fanpilot.groupsTitle")}
-        </h2>
+    <section aria-labelledby="fan-groups-title" className={cn("@container flex min-w-0 flex-col", className)}>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 px-4 pt-4 sm:px-6 xl:px-4">
+        <div className="flex min-h-9 items-center gap-2">
+          <h2 id="fan-groups-title" className="text-lg font-bold leading-tight max-xl:text-base">
+            {t("fanpilot.groupsTitle")}
+          </h2>
+          {(controls.length > 0 || together) && (
+            <InfoTip name={t("fanpilot.groupsTitle")}>
+              {!together && <p>{t("fanpilot.groupsHint")}</p>}
+              <p>{t("fanpilot.groupsSafety")}</p>
+            </InfoTip>
+          )}
+        </div>
         {(controls.length > 0 || (together && !oneFan)) && !detection.running && (
           <button
             type="button"
@@ -96,11 +110,11 @@ export function FanGroupsPanel({
       </div>
 
       {detection.running ? (
-        <div className="max-w-xl px-4 pb-4 pt-2">
+        <div className="max-w-xl px-4 pb-4 pt-2 sm:px-6 xl:px-4">
           <DetectionProgress detection={detection.running} onStop={onStop} autoFocus />
         </div>
       ) : controls.length === 0 && !together ? (
-        <div className="space-y-3 px-4 pb-4 pt-1">
+        <div className="space-y-3 px-4 pb-4 pt-1 sm:px-6 xl:px-4">
           <p className="max-w-prose text-sm text-muted-foreground">
             {t(oneFan ? "fanpilot.oneFan" : "fanpilot.groupsIntro")}
           </p>
@@ -120,17 +134,18 @@ export function FanGroupsPanel({
         </div>
       ) : (
         <>
-          <div className="space-y-2 px-4 pb-3">
-            {!together && <p className="max-w-prose text-sm text-muted-foreground">{t("fanpilot.groupsHint")}</p>}
-            {error}
-            {hot && (
-              <p role="status" className="flex items-center gap-1.5 text-sm font-medium text-danger">
-                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                {t("fanpilot.groupsHot")}
-              </p>
-            )}
-          </div>
-          <ul ref={listRef}>
+          {(error || hot) && (
+            <div className="shrink-0 space-y-2 px-4 pb-3 sm:px-6 xl:px-4">
+              {error}
+              {hot && (
+                <p role="status" className="flex items-center gap-1.5 text-sm font-medium text-danger">
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {t("fanpilot.groupsHot")}
+                </p>
+              )}
+            </div>
+          )}
+          <ul ref={listRef} className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
             {groups.map((group, index) => (
               <li
                 // The place is the identity: the name is being typed, the fans come and go.
@@ -138,7 +153,7 @@ export function FanGroupsPanel({
                 tabIndex={-1}
                 data-group={group.name}
                 aria-label={group.name}
-                className="grid gap-x-6 gap-y-3 border-t border-border px-4 py-3 md:grid-cols-2"
+                className="grid gap-x-6 gap-y-3 border-b border-border px-4 py-4 first:pt-2 @2xl:grid-cols-2 sm:px-6 xl:px-4"
               >
                 <div className="min-w-0 space-y-2">
                   <div className="flex items-center gap-2">
@@ -148,7 +163,7 @@ export function FanGroupsPanel({
                       maxLength={40}
                       onChange={(e) => edit(index, (g) => ({ ...g, name: e.target.value }))}
                       aria-label={t("fanpilot.groupName")}
-                      className={cn(FIELD, "w-full max-w-56 font-semibold")}
+                      className={cn(FIELD, "w-full font-semibold @2xl:max-w-56")}
                     />
                   </div>
                   {together && <p className="text-sm text-muted-foreground">{t("rack.allFans")}</p>}
@@ -180,35 +195,38 @@ export function FanGroupsPanel({
                 </div>
                 <GroupSetting
                   group={group}
-                  live={live?.[index]?.speed_pct}
+                  live={speedOf(groups, index, live)}
                   profiles={profiles}
                   readings={readings}
                   online={online}
+                  onEditCurve={onEditCurve}
                   onChange={(change) =>
                     edit(index, ({ name, controls: c, color }) => ({ name, controls: c, color, ...change }))
                   }
-                  className="md:max-w-80 md:justify-self-end"
+                  className="@2xl:max-w-80 @2xl:justify-self-end"
                 />
               </li>
             ))}
           </ul>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border px-4 py-3">
-            {!together && (
+          {!together && (
+            <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-6 lg:border-t lg:border-border xl:px-4">
               <button
                 type="button"
                 onClick={() => move(null)}
                 disabled={isWholeGroup(groups, selected)}
+                title={isWholeGroup(groups, selected) ? t("fanpilot.groupsHint") : undefined}
                 className={cn(BUTTON, "border border-border hover:bg-muted")}
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 {t("fanpilot.newGroup")}
               </button>
-            )}
-            <div className="min-w-0 flex-1 basis-72 text-sm text-muted-foreground">
-              <p>{t("fanpilot.groupsSafety")}</p>
-              {!together && others.length > 0 && <p>{t("fanpilot.otherFans", { names: others.join(", ") })}</p>}
+              {others.length > 0 && (
+                <p className="min-w-0 flex-1 basis-48 text-sm text-muted-foreground">
+                  {t("fanpilot.otherFans", { names: others.join(", ") })}
+                </p>
+              )}
             </div>
-          </div>
+          )}
         </>
       )}
     </section>
@@ -229,15 +247,15 @@ function FanTile({ control, readings, selected, onToggle }: {
       aria-pressed={selected}
       onClick={onToggle}
       className={cn(
-        "flex min-h-(--control-min) max-w-full items-center gap-2 rounded-md border px-3 py-1.5 text-left text-sm transition-colors",
+        "flex min-h-(--control-min) max-w-full items-center gap-2 rounded-md border px-2.5 py-1 text-left text-sm transition-colors md:min-h-9",
         selected ? "border-link bg-link/10" : "border-border hover:bg-muted"
       )}
     >
       <Icon className={cn("h-4 w-4 shrink-0", selected ? "text-link" : "text-cyan-ink")} aria-hidden="true" />
       <span className="min-w-0">
-        <span className="block font-medium">{control.fans.join(", ")}</span>
+        <span className="mr-1 font-medium">{control.fans.join(", ")}</span>{" "}
         {speeds.length > 0 && (
-          <span className="block font-mono text-xs tabular-nums text-muted-foreground">
+          <span className="whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">
             {Math.round(speeds.reduce((a, b) => a + b, 0) / speeds.length)} RPM
           </span>
         )}

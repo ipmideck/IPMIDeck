@@ -50,7 +50,7 @@ async function show(openId: string | null = null) {
 
 const screenWidth = (width: number) =>
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: width >= Number(/min-width: (\d+)px/.exec(query)![1]),
+    matches: width >= Number(/min-width: (\d+)px/.exec(query)?.[1] ?? Infinity),
     addEventListener() {},
     removeEventListener() {},
   }));

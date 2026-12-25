@@ -67,10 +67,11 @@ export function AnchoredMenu({
       onClose();
     }
     document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onKey);
+    // On the window, which hears it before a dialog does: Escape closes only the menu.
+    window.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [anchorRef, onClose]);
 
@@ -81,7 +82,8 @@ export function AnchoredMenu({
       ref={menuRef}
       style={style}
       className={cn(
-        "fixed z-[9999] flex flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg",
+        // An open dialog turns the pointer off for the rest of the page.
+        "pointer-events-auto fixed z-[9999] flex flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg",
         className,
       )}
       onMouseDown={(e) => e.stopPropagation()}

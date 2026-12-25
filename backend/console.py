@@ -26,8 +26,11 @@ normal stdout/stderr logging is restored on exit.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
+import os
+import select
 import socket
 import sys
 import threading
@@ -199,10 +202,42 @@ def read_key() -> str | None:
         fd = sys.stdin.fileno()
         old = termios.tcgetattr(fd)
         try:
-            tty.setcbreak(fd)  # cbreak: char-at-a-time, Ctrl+C still delivered
-            return sys.stdin.read(1)
+            # cbreak: char-at-a-time, Ctrl+C still delivered. The rest of a pasted text stays.
+            tty.setcbreak(fd, termios.TCSANOW)
+            # Not through sys.stdin: it would keep the rest of an arrow key to itself.
+            key = os.read(fd, 1)
+            if key == b"\x1b" and select.select([fd], [], [], 0.05)[0]:
+                os.read(fd, 32)  # an arrow or a function key, which is not Esc
+                return IGNORE_KEY
+            if not key:
+                return None
+            return key.decode() if key.isascii() else IGNORE_KEY
+        except OSError:  # the terminal was closed
+            return None
         finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            with contextlib.suppress(termios.error):
+                termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def keep_terminal():
+    """Return what puts the terminal back as it is now.
+
+    The key reader changes it while it waits, and it is still waiting when the app ends: the shell
+    would no longer show what is typed.
+    """
+    try:
+        import termios
+
+        fd = sys.stdin.fileno()
+        before = termios.tcgetattr(fd)
+    except Exception:  # Windows, or no terminal
+        return lambda: None
+
+    def restore() -> None:
+        with contextlib.suppress(termios.error):  # it was closed
+            termios.tcsetattr(fd, termios.TCSADRAIN, before)
+
+    return restore
 
 
 def is_interactive() -> bool:

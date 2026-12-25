@@ -13,6 +13,9 @@ const pageShortcuts: Record<string, string> = {
   m: "/modules",
 };
 
+/** A window over the page keeps the keys for itself. */
+const dialogOpen = () => document.querySelector('[role="dialog"]') !== null;
+
 export function useKeyboardShortcuts() {
   const navigate = useNavigate();
   const { servers, setContextServer } = useServerStore();
@@ -34,7 +37,7 @@ export function useKeyboardShortcuts() {
       // only help itself is open so it stays re-triggerable.
       if (e.key === "?") {
         const overlay = useUIOverlayStore.getState();
-        if (overlay.tourOpen || overlay.commandOpen) return;
+        if (overlay.tourOpen || overlay.commandOpen || (dialogOpen() && !overlay.helpOpen)) return;
         e.preventDefault();
         overlay.setHelpOpen(true);
         return;
@@ -44,7 +47,7 @@ export function useKeyboardShortcuts() {
       // ANY overlay is open — help, tour, OR the Cmd+K command palette. commandOpen is
       // mirrored from CommandPalette into the store (no DOM querying), so the palette's
       // local useState is visible to this listener here.
-      if (useUIOverlayStore.getState().anyOverlayOpen()) return;
+      if (useUIOverlayStore.getState().anyOverlayOpen() || dialogOpen()) return;
 
       const key = e.key.toLowerCase();
 

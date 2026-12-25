@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { useTranslation, Trans } from "react-i18next";
+import { useTranslation } from "react-i18next";
 import { Header } from "@/components/layout/Header";
 import { useBottomBar } from "@/hooks/useBottomBar";
 import { useServerStore } from "@/stores/server-store";
@@ -10,9 +10,9 @@ import { get, post, put, del } from "@/api/client";
 import { accepted, refusalText } from "@/lib/refusal";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/common/EmptyState";
-import { InlineConfirm } from "@/components/common/InlineConfirm";
+import { Segmented } from "@/components/common/Segmented";
 import { sensorNamesForType } from "@/modules/sensors/sensorUtils";
-import { CurveEditor, tempBand, type CurvePoint } from "@/modules/fanpilot/CurveEditor";
+import type { CurvePoint } from "@/modules/fanpilot/CurveEditor";
 import { FanGroupsPanel } from "@/modules/fanpilot/FanGroupsPanel";
 import {
   groupSpeedsText,
@@ -22,30 +22,18 @@ import {
   type GroupSpeed,
 } from "@/modules/fanpilot/fanGroups";
 import { FAN_MODES, type FanMode } from "@/modules/fanpilot/fanModes";
-import { NumberField } from "@/modules/fanpilot/NumberField";
-import { profileDescription, profileName } from "@/modules/fanpilot/profileText";
-import { SourceSensorPicker } from "@/modules/fanpilot/SourceSensorPicker";
+import { NewProfile, type NewProfileBody } from "@/modules/fanpilot/NewProfile";
+import { ProfileEditor } from "@/modules/fanpilot/ProfileEditor";
+import { ProfileStrip } from "@/modules/fanpilot/ProfileStrip";
+import { profileName } from "@/modules/fanpilot/profileText";
 import {
-  combineTemps,
   profileSavePayload,
   profileSensorMode,
   profileSensors,
   type SensorMode,
 } from "@/modules/fanpilot/sourceSensors";
 import { toast } from "sonner";
-import {
-  Fan,
-  Plus,
-  Trash2,
-  Save,
-  Volume2,
-  Gauge,
-  Zap,
-  Wind,
-  AlertTriangle,
-  SlidersHorizontal,
-  RotateCcw,
-} from "lucide-react";
+import { AlertTriangle, Fan } from "lucide-react";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -91,13 +79,6 @@ const LAST_PROFILE_KEY = "fanpilot:last-profile-id";
 // fresh object on each render (otherwise Object.is sees a "change" → infinite
 // re-render → React #185 on cold load of /fanpilot). See GAP-04.
 const EMPTY_READINGS: Record<string, SensorReading> = {};
-
-const PRESET_ICONS: Record<string, React.ReactNode> = {
-  Silent: <Volume2 className="h-4 w-4" />,
-  Balanced: <Gauge className="h-4 w-4" />,
-  Performance: <Zap className="h-4 w-4" />,
-  "Full Speed": <Wind className="h-4 w-4" />,
-};
 
 // Default values for the preset profiles — sourced from migration 001_initial.sql.
 // Used by the "Reset to default" button (preset profiles only).
@@ -148,9 +129,6 @@ function snapshot(profile: FanProfile): string {
   );
 }
 
-const PANEL_BUTTON =
-  "flex min-h-(--control-min) w-full items-center justify-center gap-2 rounded-md px-3 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9";
-
 export default function FanPilotPage() {
   const { t } = useTranslation();
   const contextServerId = useServerStore((s) => s.contextServerId);
@@ -192,15 +170,9 @@ export default function FanPilotPage() {
   // Loading
   const [loading, setLoading] = useState(true);
 
-  // Creating
   const [creating, setCreating] = useState(false);
-  const [newName, setNewName] = useState("");
-
-  // Top temp chips — expand state for "+N more"
-  const [expandedTemps, setExpandedTemps] = useState(false);
-
-  // Second step of "Reset to default" (preset profiles) and "Delete" (custom ones).
-  const [confirming, setConfirming] = useState(false);
+  // Where the groups and the curve do not fit side by side, the one in sight.
+  const [view, setView] = useState<"groups" | "curve">("groups");
   // Save-and-Activate loading state (disables both Save buttons during the 2-step call)
   const [activating, setActivating] = useState(false);
 
@@ -212,41 +184,35 @@ export default function FanPilotPage() {
     [sensorReadings]
   );
 
-  // Live temp comes from the EDITED profile's source sensors, combined the way the
-  // background fanpilot loop combines them (hottest or average), so the indicator line on
-  // the curve shows what the fans are reacting to. Null when any of them has no reading.
-  const selectedSensors = editedProfile?.source_sensors ?? [];
-  const sensorMode: SensorMode = editedProfile?.sensor_mode ?? "max";
-  const combinedTemp = combineTemps(
-    selectedSensors.map((n) => sensorReadings[n]?.value),
-    sensorMode
-  );
-  const currentTemp = combinedTemp === null ? null : Math.round(combinedTemp * 10) / 10;
-
-  // All temperature sensors with a numeric value, sorted by value desc (hottest first)
-  // so the top-area chip strip surfaces the most relevant ones when capped.
-  const allTempChips = useMemo(() => {
-    const out: { name: string; value: number }[] = [];
-    for (const name of temperatureSensors) {
-      const r = sensorReadings[name];
-      if (r?.value != null && typeof r.value === "number") {
-        out.push({ name, value: r.value });
-      }
-    }
-    return out.sort((a, b) => b.value - a.value);
-  }, [temperatureSensors, sensorReadings]);
+  // Another server can be chosen while an answer is on its way.
+  const stillHere = () => useServerStore.getState().contextServerId === contextServerId;
+  /** Says which server it is about, once it is no longer the one on the page. */
+  const about = (text: string) => {
+    if (stillHere()) return text;
+    const server = useServerStore.getState().servers.find((s) => s.id === contextServerId);
+    return `${server?.name ?? contextServerId}: ${text}`;
+  };
 
   /* ---------- Fetch profiles ---------- */
+  const lastRead = useRef(0);
+  /** True when the list on the page is the one just read. */
   const fetchProfiles = useCallback(async () => {
+    const read = ++lastRead.current;
     try {
       // Backend returns { profiles: [...] } (routes.py:47), NOT a bare array.
       // Unwrap and guard so setProfiles only ever receives an array — otherwise
       // profiles.map(...) in render throws "c.map is not a function".
       const data = await get<{ profiles: FanProfile[] }>("/api/modules/fanpilot/profiles");
+      // Asked again since then: this list may be the one before a change.
+      if (read !== lastRead.current) return false;
       // The database numbers profiles; the editor compares ids as strings throughout.
       const list = (Array.isArray(data.profiles) ? data.profiles : []).map((p) => ({
         ...p,
         id: String(p.id),
+        curve_points:
+          typeof p.curve_points === "string" ? JSON.parse(p.curve_points as string) : p.curve_points,
+        source_sensors: profileSensors(p),
+        sensor_mode: profileSensorMode(p),
       }));
       setProfiles(list);
       if (list.length > 0) {
@@ -259,8 +225,9 @@ export default function FanPilotPage() {
         const exists = (id: string | null) => list.some((p) => p.id === id);
         setSelectedId((cur) => (exists(cur) ? cur : exists(saved) ? saved : list[0].id));
       }
+      return true;
     } catch {
-      // API may not be ready yet
+      return false; // API may not be ready yet
     }
   }, []);
 
@@ -276,7 +243,7 @@ export default function FanPilotPage() {
       const data = await get<FanStatus>(
         `/api/modules/fanpilot/${contextServerId}/status`
       );
-      if (useServerStore.getState().contextServerId !== contextServerId) return;
+      if (!stillHere()) return;
       setStatus(data);
       // Seed the slider from the BMC ONCE (first successful status fetch). After
       // that, `manualSpeed` is purely operator-controlled — see manualSpeedSeededRef.
@@ -293,28 +260,31 @@ export default function FanPilotPage() {
   const fetchLayout = useCallback(async () => {
     if (!contextServerId) return;
     try {
+      // The groups come with the profiles they follow: without them they would be shown, and sent
+      // back, at a fixed speed.
+      const profilesRead = fetchProfiles();
       const data = await accepted(get<FanLayout>(`/api/modules/fanpilot/${contextServerId}/fans`));
-      if (useServerStore.getState().contextServerId !== contextServerId) return;
+      if (!(await profilesRead) || !stillHere()) return;
       setLayout(data);
       // A recognition is moving the fans, started before this page was opened: show it.
       if (data.detection.running) setDraft("groups");
     } catch {
       // Groups stay unavailable until the server answers.
     }
-  }, [contextServerId]);
+  }, [contextServerId, fetchProfiles]);
 
   useEffect(() => {
     // New server context = re-seed the slider from that server's BMC. Without
     // resetting the ref the slider would keep showing the previous server's
     // last-set value when the operator switches servers.
     manualSpeedSeededRef.current = false;
+    setStatus(null);
     setDraft(null);
     setEditedGroups(null);
     setLayout(null);
     setLoading(true);
-    fetchLayout();
-    Promise.all([fetchProfiles(), fetchStatus()]).finally(() => setLoading(false));
-  }, [fetchProfiles, fetchStatus, fetchLayout]);
+    Promise.all([fetchLayout(), fetchStatus()]).finally(() => setLoading(false));
+  }, [fetchStatus, fetchLayout]);
 
   // Follow a recognition while it runs.
   const detecting = !!layout?.detection.running;
@@ -324,13 +294,16 @@ export default function FanPilotPage() {
     return () => clearInterval(interval);
   }, [detecting, fetchLayout]);
 
-  // Live status polling — keeps the Fan Mode highlight and the speed readout fresh
-  // without requiring a page refresh after a mode change or a FanPilot tick.
+  // Live polling — keeps the Fan Mode highlight, the speed readout and the groups, which can be
+  // changed from another device, fresh without a page refresh.
   useEffect(() => {
     if (!contextServerId) return;
-    const interval = setInterval(fetchStatus, 5000);
+    const interval = setInterval(() => {
+      void fetchStatus();
+      void fetchLayout();
+    }, 5000);
     return () => clearInterval(interval);
-  }, [contextServerId, fetchStatus]);
+  }, [contextServerId, fetchStatus, fetchLayout]);
 
   useBottomBar(modeBarRef, contextServerId);
 
@@ -343,26 +316,13 @@ export default function FanPilotPage() {
   }, [selectedId]);
 
   /* ---------- Sync editedProfile when selection changes ---------- */
+  const stored = profiles.find((p) => p.id === selectedId);
+  const storedSnapshot = stored ? snapshot(stored) : "";
+  // Not at every reading of the list: only what is stored replaces what is being edited.
   useEffect(() => {
-    const profile = profiles.find((p) => p.id === selectedId);
-    if (profile) {
-      // Parse curve_points if it's a JSON string
-      const pts =
-        typeof profile.curve_points === "string"
-          ? JSON.parse(profile.curve_points as unknown as string)
-          : profile.curve_points;
-      const loaded = {
-        ...profile,
-        curve_points: pts,
-        source_sensors: profileSensors(profile),
-        sensor_mode: profileSensorMode(profile),
-      };
-      setEditedProfile(loaded);
-      setSavedSnapshot(snapshot(loaded));
-    } else {
-      setEditedProfile(null);
-    }
-  }, [selectedId, profiles]);
+    setEditedProfile(stored ?? null);
+    setSavedSnapshot(storedSnapshot);
+  }, [selectedId, storedSnapshot, contextServerId]);
 
   /* ---------- Auto-fix source sensors that are all missing ----------
    * If NONE of the profile's stored source sensors exists on this server (a default
@@ -376,12 +336,6 @@ export default function FanPilotPage() {
     if (editedProfile.source_sensors.some((n) => temperatureSensors.includes(n))) return;
     setEditedProfile((p) => (p ? { ...p, source_sensors: [temperatureSensors[0]] } : p));
   }, [editedProfile, temperatureSensors]);
-
-  // Reset transient UI state when navigating to a different profile.
-  useEffect(() => {
-    setConfirming(false);
-    setExpandedTemps(false);
-  }, [selectedId]);
 
   // The groups to show: as edited, as stored, or all fans together doing what they do now.
   const groups = useMemo<FanGroup[]>(
@@ -439,12 +393,12 @@ export default function FanPilotPage() {
           profile_id: editedProfile.id,
         })
       );
-      toast.success(t("fanpilot.savedAndActivated", { name: profileName(t, editedProfile.name) }));
-      dropDraft();
+      toast.success(about(t("fanpilot.savedAndActivated", { name: profileName(t, editedProfile.name) })));
+      if (stillHere()) dropDraft();
       fetchProfiles();
       fetchStatus();
     } catch (e) {
-      toast.error(refusalText(e, t("fanpilot.saveActivateFailed")));
+      toast.error(about(refusalText(e, t("fanpilot.saveActivateFailed"))));
     } finally {
       setActivating(false);
     }
@@ -467,40 +421,19 @@ export default function FanPilotPage() {
       hysteresis: defaults.hysteresis,
       safety_threshold: defaults.safety_threshold,
     });
-    setConfirming(false);
     toast.success(t("fanpilot.resetPersistHint"));
   };
 
-  const handleCreate = async () => {
-    if (!newName.trim()) return;
+  const handleCreate = async (profile: NewProfileBody) => {
     try {
-      // POST /profiles returns { success, profile_id } (routes.py:61), NOT a
-      // FanProfile. Select the new profile by its returned id (coerced to string
-      // — FanProfile ids are strings).
       const created = await accepted(
-        post<{ success: boolean; profile_id: number }>("/api/modules/fanpilot/profiles", {
-          name: newName.trim(),
-          description: "Custom profile",
-          curve_points: [
-            { temp: 30, speed: 20 },
-            { temp: 50, speed: 40 },
-            { temp: 70, speed: 60 },
-            { temp: 85, speed: 80 },
-            { temp: 95, speed: 100 },
-          ],
-          hysteresis: 3,
-          safety_threshold: 85,
-          source_sensors: [temperatureSensors[0] ?? "CPU Temp"],
-          sensor_mode: "max",
-        })
+        post<{ success: boolean; profile_id: number }>("/api/modules/fanpilot/profiles", profile)
       );
       toast.success(t("fanpilot.profileCreated"));
       setCreating(false);
-      setNewName("");
       await fetchProfiles();
-      if (created.profile_id != null) {
-        setSelectedId(String(created.profile_id));
-      }
+      setSelectedId(String(created.profile_id));
+      setView("curve");
     } catch (e) {
       toast.error(refusalText(e, t("fanpilot.createFailed")));
     }
@@ -511,7 +444,6 @@ export default function FanPilotPage() {
     try {
       await accepted(del(`/api/modules/fanpilot/profiles/${editedProfile.id}`));
       toast.success(t("fanpilot.profileDeleted"));
-      setConfirming(false);
       fetchProfiles();
     } catch (e) {
       toast.error(refusalText(e, t("fanpilot.deleteFailed")));
@@ -535,6 +467,7 @@ export default function FanPilotPage() {
         manualSpeedSeededRef.current = true;
       }
       setDraft(mode);
+      setView("groups");
       return;
     }
     if (draft) {
@@ -549,11 +482,11 @@ export default function FanPilotPage() {
       if (mode === "fanpilot" && selectedId) body.profile_id = selectedId;
       await accepted(post(`/api/modules/fanpilot/${contextServerId}/mode`, body));
       const modeLabel = mode === "auto" ? t("fanpilot.modeAuto") : t("fanpilot.modeFanpilot");
-      toast.success(t("fanpilot.modeSet", { mode: modeLabel }));
-      setEditedGroups(null);
+      toast.success(about(t("fanpilot.modeSet", { mode: modeLabel })));
+      if (stillHere()) setEditedGroups(null);
       fetchStatus();
     } catch (e) {
-      toast.error(refusalText(e, t("fanpilot.setModeFailed")));
+      toast.error(about(refusalText(e, t("fanpilot.setModeFailed"))));
     } finally {
       setModeLoading(false);
     }
@@ -570,12 +503,12 @@ export default function FanPilotPage() {
           speed: speedToApply,
         })
       );
-      toast.success(t("fanpilot.manualSpeedSet", { speed: speedToApply }));
+      toast.success(about(t("fanpilot.manualSpeedSet", { speed: speedToApply })));
       // The status first, so the slider stays in place while the draft becomes the real mode.
       await fetchStatus();
-      setDraft(null);
+      if (stillHere()) setDraft(null);
     } catch (e) {
-      toast.error(refusalText(e, t("fanpilot.setSpeedFailed")));
+      toast.error(about(refusalText(e, t("fanpilot.setSpeedFailed"))));
     } finally {
       setApplyingSpeed(false);
     }
@@ -593,11 +526,11 @@ export default function FanPilotPage() {
       await accepted(
         post(`/api/modules/fanpilot/${contextServerId}/mode`, { mode: "groups", groups: named })
       );
-      toast.success(t("fanpilot.groupsApplied"));
+      toast.success(about(t("fanpilot.groupsApplied")));
       await Promise.all([fetchStatus(), fetchLayout()]);
-      dropDraft();
+      if (stillHere()) dropDraft();
     } catch (e) {
-      toast.error(refusalText(e, t("fanpilot.setModeFailed")));
+      toast.error(about(refusalText(e, t("fanpilot.setModeFailed"))));
     } finally {
       setApplyingSpeed(false);
     }
@@ -608,16 +541,16 @@ export default function FanPilotPage() {
     try {
       await accepted(post(`/api/modules/fanpilot/${contextServerId}/fans/detect`));
       // The groups being edited are made of controls that may change.
-      setEditedGroups(null);
+      if (stillHere()) setEditedGroups(null);
       await fetchLayout();
     } catch (e) {
-      toast.error(refusalText(e, t("fanpilot.detectError.no_answer")));
+      toast.error(about(refusalText(e, t("fanpilot.detectError.no_answer"))));
     }
   };
 
   const handleStopDetecting = () => {
     del(`/api/modules/fanpilot/${contextServerId}/fans/detect`).catch(() =>
-      toast.error(t("fanpilot.detectError.no_answer"))
+      toast.error(about(t("fanpilot.detectError.no_answer")))
     );
   };
 
@@ -681,479 +614,246 @@ export default function FanPilotPage() {
         }
       />
 
-      {/* Phone and tablet: one scrolling column, profiles as a strip on top and the mode bar stuck
-          to the bottom. From lg: profiles, editor and settings side by side. */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
-        {/* ---- Profile list ---- */}
-        <aside className="flex shrink-0 flex-col border-b border-border bg-card lg:w-60 lg:border-b-0 lg:border-r">
-          <div className="flex items-center justify-between px-4 pt-3 lg:border-b lg:border-border lg:pb-3">
-            <h2 className="text-sm font-semibold">{t("fanpilot.profiles")}</h2>
-            <button
-              type="button"
-              onClick={() => setCreating(true)}
-              disabled={!online}
-              aria-label={t("fanpilot.createProfile")}
-              title={online ? t("fanpilot.createProfile") : t("header.backendDisconnected")}
-              className="flex min-h-(--control-min) min-w-(--control-min) items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 md:min-h-8 md:min-w-8"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
+      <ProfileStrip
+        // The one being edited as it is now, before it is saved.
+        profiles={profiles.map((p) => (p.id === editedProfile?.id ? editedProfile : p))}
+        selectedId={selectedId}
+        runningId={status?.mode === "fanpilot" && status.profile ? String(status.profile.id) : null}
+        groups={groupsOpen ? groups : []}
+        readings={sensorReadings}
+        online={online}
+        onSelect={(id) => {
+          setSelectedId(id);
+          setView("curve");
+        }}
+        onNew={() => setCreating(true)}
+      />
 
-          <div className="flex gap-1 overflow-x-auto p-2 lg:min-h-0 lg:flex-1 lg:flex-col lg:overflow-y-auto">
-            {profiles.map((p) => {
-              const isActive = inUse(p.id);
-              const description = p.description && profileDescription(t, p.description);
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  aria-pressed={selectedId === p.id}
-                  onClick={() => setSelectedId(p.id)}
-                  className={cn(
-                    "flex min-h-(--control-min) shrink-0 items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors",
-                    selectedId === p.id
-                      ? "bg-muted text-foreground"
-                      : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-                  )}
-                >
-                  <span className="shrink-0">
-                    {PRESET_ICONS[p.name] ?? <SlidersHorizontal className="h-4 w-4" />}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate font-medium">{profileName(t, p.name)}</span>
-                      {isActive && (
-                        <span className="flex shrink-0 items-center gap-1 rounded-full bg-cyan/15 px-1.5 py-0.5 text-2xs font-semibold text-cyan-ink">
-                          <Fan className="h-3 w-3 animate-fan-spin" aria-hidden />
-                          {t("fanpilot.active")}
-                        </span>
-                      )}
-                    </span>
-                    {description && (
-                      <span className="hidden text-xs leading-snug text-muted-foreground lg:block">
-                        {description}
-                      </span>
-                    )}
-                  </span>
-                </button>
-              );
-            })}
-
-            {/* Inline create form */}
-            {creating && (
-              <div className="w-64 shrink-0 rounded-md border border-border bg-muted/30 p-2 lg:mt-1 lg:w-full">
-                <input
-                  autoFocus
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleCreate();
-                    if (e.key === "Escape") {
-                      setCreating(false);
-                      setNewName("");
-                    }
-                  }}
-                  aria-label={t("fanpilot.profileNamePlaceholder")}
-                  placeholder={t("fanpilot.profileNamePlaceholder")}
-                  className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-sm"
-                />
-                <div className="mt-1.5 flex gap-1">
-                  <button
-                    onClick={handleCreate}
-                    disabled={!online}
-                    title={!online ? t("header.backendDisconnected") : undefined}
-                    className="min-h-(--control-min) flex-1 rounded-md bg-primary px-2 text-sm font-medium md:min-h-8 text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {t("fanpilot.create")}
-                  </button>
-                  <button
-                    onClick={() => {
-                      setCreating(false);
-                      setNewName("");
-                    }}
-                    className="min-h-(--control-min) flex-1 rounded-md bg-muted px-2 text-sm font-medium text-muted-foreground hover:text-foreground md:min-h-8"
-                  >
-                    {t("fanpilot.cancel")}
-                  </button>
-                </div>
-              </div>
+      {/* Up to lg one scrolling column, with the mode bar stuck to the bottom. From lg everything
+          fits the page: the chart takes the room left, the groups scroll on their own. */}
+      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:overflow-hidden">
+        {groupsOpen && editedProfile && (
+          <fieldset aria-label={t("fanpilot.title")} className="shrink-0 px-4 pt-4 sm:px-6 xl:hidden">
+            <Segmented
+              options={[
+                { value: "groups", label: t("fanpilot.groupsTitle") },
+                { value: "curve", label: t("fanpilot.viewCurve", { name: profileName(t, editedProfile.name) }) },
+              ]}
+              value={view}
+              onChange={setView}
+            />
+          </fieldset>
+        )}
+        <div className="flex flex-1 flex-col lg:min-h-0 xl:flex-row">
+          {groupsOpen && (
+            <FanGroupsPanel
+              key={contextServerId}
+              layout={layout}
+              groups={groups}
+              live={online && !groupsPending ? (status?.groups ?? null) : null}
+              hot={online && !!status?.hot}
+              profiles={profiles}
+              readings={sensorReadings}
+              online={online}
+              onChange={setEditedGroups}
+              onDetect={handleDetect}
+              onStop={handleStopDetecting}
+              onEditCurve={(id) => {
+                setSelectedId(id);
+                setView("curve");
+              }}
+              className={cn(
+                "lg:min-h-0 lg:flex-1 xl:w-96 xl:flex-none xl:border-r xl:border-border 2xl:w-[27rem]",
+                view === "curve" && editedProfile && "max-xl:hidden"
+              )}
+            />
+          )}
+          <div
+            className={cn(
+              "min-w-0 flex-1 p-4 sm:px-6 lg:min-h-0 lg:overflow-y-auto",
+              groupsOpen && view === "groups" && "max-xl:hidden"
             )}
-
-            {profiles.length === 0 && !loading && (
-              <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-                {t("fanpilot.noProfilesHint")}
-              </p>
-            )}
-          </div>
-        </aside>
-
-        {/* ---- Curve editor and settings ---- */}
-        <main className="flex min-w-0 flex-1 flex-col lg:overflow-hidden">
-          <div className="flex-1 p-4 sm:p-6 lg:overflow-auto">
-            {groupsOpen && (
-              <div className="mb-6">
-                <FanGroupsPanel
-                  key={contextServerId}
-                  layout={layout}
-                  groups={groups}
-                  live={online && !groupsPending ? (status?.groups ?? null) : null}
-                  hot={online && !!status?.hot}
-                  profiles={profiles}
-                  readings={sensorReadings}
-                  online={online}
-                  onChange={setEditedGroups}
-                  onDetect={handleDetect}
-                  onStop={handleStopDetecting}
-                />
-              </div>
-            )}
+          >
             {editedProfile ? (
-              <div className="flex flex-col gap-6 xl:h-full xl:flex-row">
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <div className="mb-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-                    <div className="min-w-0">
-                      <h2 className="flex flex-wrap items-center gap-2 text-lg font-bold leading-tight">
-                        <span className="truncate">{profileName(t, editedProfile.name)}</span>
-                        {unsaved && (
-                          <span className="rounded-full bg-warning/15 px-2 py-0.5 text-2xs font-semibold text-warning">
-                            {t("fanpilot.unsaved")}
-                          </span>
-                        )}
-                      </h2>
-                      <p className="mt-0.5 max-w-prose text-sm text-muted-foreground">
-                        {t("fanpilot.editorHint")}
-                      </p>
-                    </div>
-                    {/* All temperature sensors on this server, hottest first, four at a time.
-                        Dimmed when offline: the values are then the last known ones. */}
-                    {allTempChips.length > 0 && (
-                      <div
-                        className={cn(
-                          "flex flex-wrap items-center gap-1.5 transition-[filter,opacity]",
-                          !online && "opacity-50 grayscale"
-                        )}
-                      >
-                        {(expandedTemps ? allTempChips : allTempChips.slice(0, 4)).map((chip) => (
-                          <span
-                            key={chip.name}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs"
-                          >
-                            <span
-                              aria-hidden="true"
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ background: tempBand(chip.value).base }}
-                            />
-                            <span className="text-muted-foreground">{chip.name}</span>
-                            <span className="font-mono font-semibold">{chip.value}°C</span>
-                          </span>
-                        ))}
-                        {allTempChips.length > 4 && (
-                          <button
-                            type="button"
-                            aria-expanded={expandedTemps}
-                            onClick={() => setExpandedTemps((v) => !v)}
-                            className="rounded-full border border-border bg-muted px-2.5 py-1 text-xs hover:text-link"
-                          >
-                            {expandedTemps
-                              ? t("fanpilot.collapse")
-                              : t("fanpilot.moreCount", { count: allTempChips.length - 4 })}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="h-[clamp(340px,55vh,560px)] xl:h-auto xl:min-h-[340px] xl:flex-1">
-                    <CurveEditor
-                      points={editedProfile.curve_points}
-                      onChange={(pts) => setEditedProfile({ ...editedProfile, curve_points: pts })}
-                      // No live marker when offline: drawing the last known temperature would
-                      // pass it off as a fresh reading.
-                      currentTemp={online ? currentTemp : null}
-                    />
-                  </div>
-                </div>
-
-                {/* ---- Profile settings ---- */}
-                <div className="w-full shrink-0 xl:w-72">
-                  <div className="overflow-hidden rounded-lg border border-border bg-card shadow-sm">
-                    <h3 className="border-b border-border bg-muted/40 px-4 py-2.5 text-sm font-semibold">
-                      {t("fanpilot.profileSettings")}
-                    </h3>
-                    <div className="space-y-5 p-4">
-                      {/* Real sensors from this server, with the live value the curve follows. */}
-                      <SourceSensorPicker
-                        available={temperatureSensors}
-                        readings={sensorReadings}
-                        online={online}
-                        selected={editedProfile.source_sensors}
-                        mode={editedProfile.sensor_mode}
-                        combinedTemp={currentTemp}
-                        onChange={({ sensors, mode }) =>
-                          setEditedProfile({
-                            ...editedProfile,
-                            source_sensors: sensors,
-                            sensor_mode: mode,
-                          })
-                        }
-                      />
-
-                      <NumberField
-                        label={t("fanpilot.hysteresis")}
-                        hint={t("fanpilot.hysteresisHint")}
-                        value={editedProfile.hysteresis}
-                        max={20}
-                        onChange={(hysteresis) => setEditedProfile({ ...editedProfile, hysteresis })}
-                      />
-
-                      <NumberField
-                        label={
-                          <>
-                            <AlertTriangle className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-                            {t("fanpilot.safetyThreshold")}
-                          </>
-                        }
-                        hint={t("fanpilot.safetyThresholdHint")}
-                        value={editedProfile.safety_threshold}
-                        max={105}
-                        onChange={(safety_threshold) =>
-                          setEditedProfile({ ...editedProfile, safety_threshold })
-                        }
-                      />
-
-                      {/* Saving the active profile applies it to the fans within a second; saving
-                          any other one only stores it, unless "Save and activate" is used. */}
-                      <div className="space-y-2 border-t border-border pt-4">
-                        <button
-                          type="button"
-                          onClick={handleSave}
-                          disabled={activating || !online || !unsaved}
-                          title={!online ? t("header.backendDisconnected") : undefined}
-                          className={cn(PANEL_BUTTON, "bg-primary text-primary-foreground hover:bg-primary/90")}
-                        >
-                          <Save className="h-4 w-4" aria-hidden="true" />
-                          {t("fanpilot.save")}
-                        </button>
-
-                        {!isActiveProfile && (
-                          <button
-                            type="button"
-                            onClick={handleSaveAndActivate}
-                            disabled={activating || !contextServerId || !online}
-                            title={!online ? t("header.backendDisconnected") : undefined}
-                            className={cn(PANEL_BUTTON, "border border-link/40 text-link hover:bg-link/10")}
-                          >
-                            <Fan className="h-4 w-4" aria-hidden="true" />
-                            {activating ? t("fanpilot.activating") : t("fanpilot.saveAndActivate")}
-                          </button>
-                        )}
-
-                        {confirming ? (
-                          <InlineConfirm
-                            confirmLabel={
-                              editedProfile.is_preset ? t("fanpilot.reset") : t("fanpilot.delete")
-                            }
-                            disabled={!editedProfile.is_preset && !online}
-                            onCancel={() => setConfirming(false)}
-                            onConfirm={editedProfile.is_preset ? handleReset : handleDelete}
-                          >
-                            <Trans
-                              i18nKey={
-                                editedProfile.is_preset
-                                  ? "fanpilot.resetConfirm"
-                                  : "fanpilot.deleteConfirm"
-                              }
-                              values={{ name: profileName(t, editedProfile.name) }}
-                              components={[<strong className="font-semibold" />]}
-                            />
-                          </InlineConfirm>
-                        ) : editedProfile.is_preset ? (
-                          <button
-                            type="button"
-                            onClick={() => setConfirming(true)}
-                            className={cn(PANEL_BUTTON, "border border-border hover:bg-muted")}
-                          >
-                            <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                            {t("fanpilot.resetToDefault")}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirming(true)}
-                            disabled={!online}
-                            title={!online ? t("header.backendDisconnected") : undefined}
-                            className={cn(PANEL_BUTTON, "border border-danger/40 text-danger hover:bg-danger/10")}
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                            {t("fanpilot.delete")}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : loading ? (
+              <ProfileEditor
+                key={editedProfile.id}
+                profile={editedProfile}
+                unsaved={unsaved}
+                active={isActiveProfile}
+                activating={activating}
+                online={online}
+                sensors={temperatureSensors}
+                readings={sensorReadings}
+                onChange={(change) => setEditedProfile({ ...editedProfile, ...change })}
+                onSave={handleSave}
+                onActivate={handleSaveAndActivate}
+                onReset={handleReset}
+                onDelete={handleDelete}
+              />
+            ) : loading || profiles.length > 0 ? (
               <EmptyState
                 icon={Fan}
                 title={t("fanpilot.loadingProfilesTitle")}
                 description={t("fanpilot.loadingProfilesDescription")}
               />
-            ) : profiles.length === 0 ? (
+            ) : (
               <EmptyState
                 icon={Fan}
                 title={t("fanpilot.noProfilesTitle")}
                 description={t("fanpilot.noProfilesDescription")}
-                action={{ label: t("fanpilot.createProfileCta"), onClick: () => setCreating(true) }}
-              />
-            ) : (
-              <EmptyState
-                icon={Fan}
-                title={t("fanpilot.selectProfileTitle")}
-                description={t("fanpilot.selectProfileDescription")}
+                action={{ label: t("fanpilot.createProfile"), onClick: () => setCreating(true) }}
               />
             )}
           </div>
+        </div>
 
-          {/* ---- Fan mode and live status ---- */}
-          <div
-            ref={modeBarRef}
-            className="sticky bottom-0 z-10 shrink-0 border-t border-border bg-card px-4 py-3 sm:px-6 lg:static"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                <span id="fan-mode-label" className="text-sm font-semibold">
-                  {t("fanpilot.fanMode")}
-                </span>
-                <div
-                  role="group"
-                  aria-labelledby="fan-mode-label"
-                  className={cn(
-                    "items-center gap-1 rounded-lg bg-muted p-1",
-                    // Four modes do not fit in a row on a phone.
-                    modes.length > 3 ? "grid w-full grid-cols-2 sm:flex sm:w-auto" : "flex"
-                  )}
-                >
-                  {modes.map(({ mode, labelKey, descKey, icon: Icon }) => {
-                    const active = chosenMode === mode;
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        aria-pressed={active}
-                        disabled={
-                          modeLoading || !online || detecting || (mode === "groups" && !layout)
-                        }
-                        onClick={() => handleModeChange(mode)}
-                        title={!online ? t("header.backendDisconnected") : t(descKey)}
-                        className={cn(
-                          "flex min-h-(--control-min) items-center gap-1.5 rounded-md px-3 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8",
-                          active
-                            ? "bg-background text-foreground shadow-sm"
-                            : "text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        {t(labelKey)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* RIGHT: live status readout — gated on `online` so a stale spinning fan
-                  or cached speed % never lies about the current state. When offline we
-                  surface a plain "Disconnected" instead of the last-known mode. */}
-              <div className="flex min-w-0 items-center gap-2 text-sm">
-                {!online && (
-                  <span className="flex items-center gap-1.5 text-danger">
-                    {/* Offline state pairs the danger token with a non-color companion
-                        (the alert glyph + text) so it reads without relying on hue (D-04). */}
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                    {t("fanpilot.disconnectedStatus")}
-                  </span>
-                )}
-                {online && status?.mode === "auto" && (
-                  <span className="text-muted-foreground">{t("fanpilot.bmcControlling")}</span>
-                )}
-                {online && status?.mode === "manual" && (
-                  <span className="text-muted-foreground">
-                    {t("fanpilot.fixedAt")}{" "}
-                    <span className="font-mono font-semibold text-foreground">
-                      {status.current_speed_pct ?? "—"}%
-                    </span>
-                  </span>
-                )}
-                {online && status?.mode === "fanpilot" && (
-                  <div className="flex items-center gap-1.5">
-                    {/* The active-FanPilot fan carries the cyan cooling motif (D-06,
-                        was generic blue) and respects prefers-reduced-motion: the
-                        rotation is the one animation on this page, so the
-                        component-scoped `motion-reduce:animate-none` makes it a static
-                        cyan fan for motion-sensitive users (D-05, PRODUCT.md a11y) —
-                        state stays legible (cyan + label + %) without the spin. */}
-                    <Fan className="h-4 w-4 animate-fan-spin text-cyan-ink" aria-hidden />
-                    <span className="text-muted-foreground">{t("fanpilot.profileLabel")}</span>
-                    <span className="font-medium text-foreground">
-                      {status.profile ? profileName(t, status.profile.name) : "—"}
-                    </span>
-                    <span className="text-muted-foreground">·</span>
-                    <span className="font-mono font-semibold text-foreground">
-                      {status.current_speed_pct ?? "—"}%
-                    </span>
-                  </div>
-                )}
-                {online && status?.mode === "groups" && (
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <Fan className="h-4 w-4 shrink-0 animate-fan-spin text-cyan-ink" aria-hidden />
-                    <span className="min-w-0 font-medium">
-                      {groupSpeedsText(status.groups ?? []) || t("fanpilot.modeGroups")}
-                    </span>
-                  </div>
-                )}
+        {/* ---- Fan mode and live status ---- */}
+        <div
+          ref={modeBarRef}
+          className="sticky bottom-0 z-10 shrink-0 border-t border-border bg-card px-4 py-2.5 sm:px-6 sm:py-3 lg:static"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+            <div className="flex items-center gap-x-3 max-sm:w-full">
+              <span id="fan-mode-label" className="text-sm font-semibold max-sm:sr-only">
+                {t("fanpilot.fanMode")}
+              </span>
+              <div
+                role="group"
+                aria-labelledby="fan-mode-label"
+                className="flex gap-1 rounded-lg bg-muted p-1 max-sm:w-full"
+              >
+                {modes.map(({ mode, labelKey, descKey, icon: Icon }) => {
+                  const active = chosenMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={
+                        modeLoading || !online || detecting || (mode === "groups" && !layout)
+                      }
+                      onClick={() => handleModeChange(mode)}
+                      title={!online ? t("header.backendDisconnected") : t(descKey)}
+                      className={cn(
+                        "flex min-h-(--control-min) items-center gap-1.5 rounded-md px-3 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8",
+                        // Four in a row on a phone: the icon goes over the name.
+                        "max-sm:min-w-0 max-sm:flex-1 max-sm:flex-col max-sm:justify-center max-sm:gap-0.5 max-sm:px-1 max-sm:py-1 max-sm:text-xs max-sm:leading-tight",
+                        active
+                          ? "bg-background text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      {t(labelKey)}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Manual speed control — full row, in manual mode or while choosing the speed for it.
-                The slider thumb carries the cyan cooling motif (D-06): manual fan
-                speed is a thermal/cooling affordance, so the thumb reads cyan rather
-                than the navy primary reserved for actions. */}
-            {chosenMode === "manual" && (
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-                <div className="flex min-w-0 max-w-xl flex-1 basis-64 items-center gap-3">
-                  <label htmlFor="manual-speed" className="shrink-0 text-sm text-muted-foreground">
-                    {t("fanpilot.setSpeed")}
-                  </label>
-                  <input
-                    id="manual-speed"
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={manualSpeed}
-                    onChange={(e) => setManualSpeed(Number(e.target.value))}
-                    className="range min-w-0 flex-1 [--range-thumb:var(--color-cyan)]"
-                  />
-                  <span className="w-12 shrink-0 text-right font-mono text-sm font-semibold tabular-nums">
-                    {manualSpeed}%
+            {/* RIGHT: live status readout — gated on `online` so a stale spinning fan
+                or cached speed % never lies about the current state. When offline we
+                surface a plain "Disconnected" instead of the last-known mode. */}
+            <div className="flex min-w-0 items-center gap-2 text-sm">
+              {!online && (
+                <span className="flex items-center gap-1.5 text-danger">
+                  {/* Offline state pairs the danger token with a non-color companion
+                      (the alert glyph + text) so it reads without relying on hue (D-04). */}
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                  {t("fanpilot.disconnectedStatus")}
+                </span>
+              )}
+              {online && status?.mode === "auto" && (
+                <span className="text-muted-foreground">{t("fanpilot.bmcControlling")}</span>
+              )}
+              {online && status?.mode === "manual" && (
+                <span className="text-muted-foreground">
+                  {t("fanpilot.fixedAt")}{" "}
+                  <span className="font-mono font-semibold text-foreground">
+                    {status.current_speed_pct ?? "—"}%
+                  </span>
+                </span>
+              )}
+              {online && status?.mode === "fanpilot" && (
+                <div className="flex items-center gap-1.5">
+                  {/* The active-FanPilot fan carries the cyan cooling motif (D-06,
+                      was generic blue) and respects prefers-reduced-motion: the
+                      rotation is the one animation on this page, so the
+                      component-scoped `motion-reduce:animate-none` makes it a static
+                      cyan fan for motion-sensitive users (D-05, PRODUCT.md a11y) —
+                      state stays legible (cyan + label + %) without the spin. */}
+                  <Fan className="h-4 w-4 animate-fan-spin text-cyan-ink" aria-hidden />
+                  <span className="text-muted-foreground">{t("fanpilot.profileLabel")}</span>
+                  <span className="font-medium text-foreground">
+                    {status.profile ? profileName(t, status.profile.name) : "—"}
+                  </span>
+                  <span className="text-muted-foreground">·</span>
+                  <span className="font-mono font-semibold text-foreground">
+                    {status.current_speed_pct ?? "—"}%
                   </span>
                 </div>
-                {draft && cancelButton}
-                {applyButton(handleManualSpeedApply)}
-                {draft && (
-                  <p className="text-sm text-muted-foreground">{t("fanpilot.manualNotApplied")}</p>
-                )}
-              </div>
-            )}
-            {groupsPending && groups.length > 0 && !detecting && (
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-                {cancelButton}
-                {applyButton(handleGroupsApply)}
-                <p className="text-sm text-muted-foreground">{t("fanpilot.groupsNotApplied")}</p>
-              </div>
-            )}
+              )}
+              {online && status?.mode === "groups" && (
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Fan className="h-4 w-4 shrink-0 animate-fan-spin text-cyan-ink" aria-hidden />
+                  <span className="min-w-0 font-medium">
+                    {groupSpeedsText(status.groups ?? []) || t("fanpilot.modeGroups")}
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
-        </main>
-      </div>
+
+          {/* Manual speed control — full row, in manual mode or while choosing the speed for it.
+              The slider thumb carries the cyan cooling motif (D-06): manual fan
+              speed is a thermal/cooling affordance, so the thumb reads cyan rather
+              than the navy primary reserved for actions. */}
+          {chosenMode === "manual" && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+              <div className="flex min-w-0 max-w-xl flex-1 basis-64 items-center gap-3">
+                <label htmlFor="manual-speed" className="shrink-0 text-sm text-muted-foreground">
+                  {t("fanpilot.setSpeed")}
+                </label>
+                <input
+                  id="manual-speed"
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={manualSpeed}
+                  onChange={(e) => setManualSpeed(Number(e.target.value))}
+                  className="range min-w-0 flex-1 [--range-thumb:var(--color-cyan)]"
+                />
+                <span className="w-12 shrink-0 text-right font-mono text-sm font-semibold tabular-nums">
+                  {manualSpeed}%
+                </span>
+              </div>
+              {draft && cancelButton}
+              {applyButton(handleManualSpeedApply)}
+              {draft && (
+                <p className="text-sm text-muted-foreground">{t("fanpilot.manualNotApplied")}</p>
+              )}
+            </div>
+          )}
+          {groupsPending && groups.length > 0 && !detecting && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+              {cancelButton}
+              {applyButton(handleGroupsApply)}
+              <p className="text-sm text-muted-foreground">{t("fanpilot.groupsNotApplied")}</p>
+            </div>
+          )}
+        </div>
+      </main>
+
+      {creating && (
+        <NewProfile
+          profiles={profiles}
+          from={selectedId}
+          readings={sensorReadings}
+          online={online}
+          onCreate={handleCreate}
+          onClose={() => setCreating(false)}
+        />
+      )}
     </>
   );
 }

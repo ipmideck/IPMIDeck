@@ -21,6 +21,10 @@ SENSOR_MODES = ("max", "avg")
 DEFAULT_SOURCE_SENSOR = "CPU Temp"
 _MAX_SENSOR_NAME_LEN = 64
 
+# The highest safety limit there is, the same the web pages offer. A limit that no temperature
+# reaches would switch the safety override off.
+MAX_SAFETY_THRESHOLD = 105.0
+
 
 def clean_sensor_names(values) -> list[str] | None:
     """Trim a list of sensor names, or None when it is not an acceptable selection.
@@ -84,7 +88,7 @@ def _parse_curve(curve_points) -> tuple[list[dict] | None, str | None]:
             ({"temp": float(p["temp"]), "speed": float(p["speed"])} for p in curve_points),
             key=lambda p: p["temp"],
         )
-    except (KeyError, TypeError, ValueError, IndexError):
+    except (KeyError, TypeError, ValueError, IndexError, OverflowError):
         return None, CURVE_UNREADABLE
     if not all(math.isfinite(p["temp"]) and math.isfinite(p["speed"]) for p in points):
         # NaN / Infinity would slip past every comparison in interpolate_curve.
@@ -99,6 +103,11 @@ def curve_problem(curve_points) -> str | None:
     can tell the operator the reason instead of leaving the fans loud with no explanation.
     """
     return _parse_curve(curve_points)[1]
+
+
+def _percent(speed: float) -> float:
+    """A speed between 0 and 100. Numbers too large to calculate with mean full speed."""
+    return max(0.0, min(100.0, speed)) if math.isfinite(speed) else 100.0
 
 
 def interpolate_curve(curve_points: list[dict], temperature: float) -> int:
@@ -120,11 +129,11 @@ def interpolate_curve(curve_points: list[dict], temperature: float) -> int:
 
     # Below minimum point
     if temperature <= points[0]["temp"]:
-        return int(points[0]["speed"])
+        return int(_percent(points[0]["speed"]))
 
     # Above maximum point
     if temperature >= points[-1]["temp"]:
-        return int(points[-1]["speed"])
+        return int(_percent(points[-1]["speed"]))
 
     # Find the two surrounding points and interpolate
     for i in range(len(points) - 1):
@@ -133,7 +142,7 @@ def interpolate_curve(curve_points: list[dict], temperature: float) -> int:
         if t0 <= temperature <= t1:
             ratio = (temperature - t0) / (t1 - t0) if t1 != t0 else 0
             speed = s0 + ratio * (s1 - s0)
-            return int(round(speed))
+            return int(round(_percent(speed)))
 
     return 100  # fallback: full speed
 

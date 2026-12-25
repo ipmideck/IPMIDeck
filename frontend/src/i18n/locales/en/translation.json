@@ -15,7 +15,8 @@
     "refresh": "Refresh",
     "reset": "Reset",
     "done": "Done",
-    "retry": "Retry"
+    "retry": "Retry",
+    "about": "About {{name}}"
   },
   "language": {
     "label": "Language"
@@ -38,6 +39,7 @@
   "header": {
     "logout": "Logout",
     "logoutAria": "Log out",
+    "logoutFailed": "Not logged out: IPMIDeck does not answer. Try again when it is back.",
     "switchServer": "Switch server",
     "backendDisconnected": "Backend disconnected",
     "live": "Live",
@@ -47,9 +49,10 @@
   "sidebar": {
     "platform": "Platform",
     "system": "System",
-    "noServer": "No server",
     "noServersConfigured": "No servers configured",
-    "manageServers": "Manage Servers"
+    "manageServers": "Manage Servers",
+    "moreServers_one": "{{count}} more server",
+    "moreServers_other": "{{count}} more servers"
   },
   "banner": {
     "demoText": "Running in demo mode — no real hardware connected",
@@ -199,6 +202,7 @@
       "applied_unverified": "Sent, not confirmed by the fan speed",
       "rejected": "Refused by the BMC",
       "failsafe_rejected": "Safety mode refused by the BMC",
+      "failsafe_not_applied": "Safety mode not applied yet: no answer from the BMC",
       "failsafe_auto": "Safety mode: fans handed back to the BMC",
       "failsafe_fixed": "Safety mode: fans fixed at {{speed}}%"
     }
@@ -478,12 +482,43 @@
     },
     "alerting": {
       "enableNotifications": "Enable browser notifications",
-      "enableNotificationsHint": "Notify when this tab is in the background. Requires browser permission.",
+      "enableNotificationsHint": "When this tab is in the background.",
       "permissionGranted": "Browser permission: granted",
       "permissionDenied": "Browser permission: denied. Adjust in browser settings.",
       "permissionPending": "Browser permission: not yet asked",
-      "permissionUnsupported": "Browser does not support notifications",
-      "severityFilter": "Only critical and warning events appear as toasts/notifications. Info events stay in the Event Log."
+      "permissionUnsupported": "Browser does not support notifications"
+    },
+    "telegram": {
+      "description": "A Telegram message for problems or warnings.",
+      "token": "Bot token",
+      "tokenHint": "Write /newbot to <a>@BotFather</a> and paste the token here.",
+      "chat": "Chat",
+      "chatHint": "Write a message to <a>@{{bot}}</a>, then press the button.",
+      "findChat": "Find my chat",
+      "whichChat": "Choose your chat",
+      "chatNumber": "Or the number of the chat",
+      "enabled": "Send notifications",
+      "destination": "@{{bot}} writes to {{chat}}",
+      "test": "Send a test message",
+      "testSent": "Sent: look at Telegram",
+      "changeChat": "Change chat",
+      "changeToken": "Change token",
+      "remove": "Remove",
+      "removeConfirm": "Deletes the token, the chat and these choices. The bot stays in Telegram.",
+      "what": "What to tell me about",
+      "warnings": "Warnings too, not only critical problems",
+      "servers": "Which servers",
+      "allServers": "All servers",
+      "lastFailed": "The last message did not go through. {{reason}}",
+      "requestFailed": "IPMIDeck did not answer. Try again.",
+      "kinds": {
+        "temperature": "Temperatures too high",
+        "sensors": "Fans, voltages and power out of limits",
+        "connection": "Server does not answer",
+        "fans": "FanPilot at its limit or stopped",
+        "events": "New event log entries",
+        "power": "Unexpected power on or off"
+      }
     },
     "energy": {
       "title": "Energy Counters",
@@ -563,7 +598,7 @@
       "securityDescription": "Control whether IPMIDeck requires a login.",
       "securityOn": "Enabled",
       "securityOff": "Disabled",
-      "notificationsDescription": "Get browser alerts for critical and warning events.",
+      "notificationsDescription": "Get alerts for critical and warning events in this browser and on Telegram.",
       "energyDescription": "Set the display currency and reset energy counters.",
       "energyCurrencyHint": "Used to display electricity costs across the dashboard.",
       "appearanceDescription": "Choose the theme, interface language, and date and time format.",
@@ -770,17 +805,9 @@
     "title": "FanPilot",
     "profiles": "Profiles",
     "createProfile": "Create profile",
-    "backendDisconnected": "Backend disconnected",
-    "profileNamePlaceholder": "Profile name...",
-    "create": "Create",
-    "cancel": "Cancel",
     "active": "Active",
-    "noProfilesHint": "No profiles found. The backend may still be loading.",
     "editorHint": "Click to add a point and drag to move it. To remove one, use the × below the chart or right-click it.",
-    "moreCount_one": "+ {{count}} more",
-    "moreCount_other": "+ {{count}} more",
     "collapse": "Collapse",
-    "profileSettings": "Profile Settings",
     "sourceSensors": "Source Sensors",
     "sourceSensorsHint": "Tick 1 to {{max}} sensors. The safety threshold always watches the hottest.",
     "sensorMode": "Combine Readings",
@@ -803,9 +830,6 @@
     "loadingProfilesDescription": "Fetching fan profiles from the server.",
     "noProfilesTitle": "No fan profiles yet",
     "noProfilesDescription": "Create a profile to define a custom fan curve for this server.",
-    "createProfileCta": "Create Profile",
-    "selectProfileTitle": "Select a Profile",
-    "selectProfileDescription": "Choose a profile from the left panel to view and edit its fan curve.",
     "noServerTitle": "No server selected",
     "noServerDescription": "Select a server from the sidebar to manage fan profiles and curves.",
     "fanMode": "Fan Mode",
@@ -893,7 +917,13 @@
     "detectingTest": "Trying command {{number}}: whichever fan speeds up answers to it.",
     "detectingEnd": "Done: handing the fans back to the server.",
     "oneFan": "This server reports only one fan, so there is nothing to tell apart: every command moves all the fans fitted.",
-    "follows": "Follows {{names}} · hysteresis {{hysteresis}} °C · limit {{limit}} °C"
+    "follows": "Follows {{names}} · hysteresis {{hysteresis}} °C · limit {{limit}} °C",
+    "newProfile": "New profile",
+    "profileName": "Name",
+    "startFrom": "Start from this curve",
+    "nowGives": "Right now, at {{temp}} °C, the fans would run at {{speed}}%.",
+    "editCurve": "Edit the curve of {{name}}",
+    "viewCurve": "Curve: {{name}}"
   },
   "shortcuts": {
     "title": "Keyboard Shortcuts",
@@ -927,7 +957,19 @@
   "alert": {
     "criticalTitle": "IPMIDeck — Critical event",
     "warningTitle": "IPMIDeck — Warning",
-    "fanpilotRecovered": "FanPilot restored BMC-auto on {{name}} (server offline)"
+    "fanpilotRecovered": "FanPilot restored BMC-auto on {{name}} (server offline)",
+    "text": {
+      "too_hot": "{{value}} °C, the limit is {{limit}} °C",
+      "curve_empty": "The curve of \"{{profile}}\" has no points: fans at 100% until it is fixed.",
+      "curve_unreadable": "The curve of \"{{profile}}\" can't be read: fans at 100% until it is fixed.",
+      "write_rejected": "The server refused the fan command: safety mode is on.",
+      "source_missing": "This temperature is no longer there: safety mode is on.",
+      "sensor_garbage": "Impossible value ({{value}} °C): safety mode is on.",
+      "fan_groups_unusable": "The fan groups do not match this server any more: safety mode is on.",
+      "fans_not_returned": "The fans could not be given back to the server after the detection. Set the fan mode again.",
+      "resume_rejected": "The server refused the fixed fan speed when IPMIDeck started again.",
+      "monitoring_only": "On this server IPMIDeck can only read the fans. If the vendor is wrong, change it in the settings."
+    }
   },
   "vendors": {
     "dell": "Dell",
@@ -1022,21 +1064,39 @@
     "power": "Power",
     "exhaust": "Exhaust air",
     "selectAll": "Select all",
-    "selectNone": "Clear selection",
     "backToAuto": "Back to automatic",
     "noFanControl": "IPMIDeck cannot adjust the fans of this server.",
     "oneSpeed": "This server gives every fan the same speed.",
-    "pickFans": "Choose the fans to adjust, here or in the drawing.",
+    "pickFans": "Click one or more fans, here or in the drawing: the ones chosen together become a group.",
     "allFans": "All fans",
     "otherFans": "Other fans",
     "otherFansHint": "The server's automatic control only works for all fans together: choose what these should do.",
-    "pickProcessor": "Click a processor in the drawing to make these fans follow its temperature.",
+    "pickProcessor": "Click a processor, the intake air or the exhaust air in the drawing to make these fans follow its temperature.",
+    "recogniseFirst": "To move only these fans, the app first has to detect them: one or two minutes, once only. You will hear them change speed.",
+    "setTogether": "Set all together",
+    "createGroup": "Create group",
+    "speed": "Speed",
+    "followTemperature": "Follow a temperature",
+    "profile": "Profile",
+    "limits": "Hysteresis {{hysteresis}} °C · limit {{limit}} °C",
+    "editGroup": "Edit {{name}}",
+    "saveChanges": "Save changes",
+    "newInstead": "Make a new group",
+    "nameTaken": "Another group already has this name.",
+    "pickSome": "Choose at least one fan.",
+    "groupsGone": "Left without fans, so deleted: {{names}}",
+    "comeBack": "Active again with it: {{names}}",
+    "deleteGroup": "Delete group",
+    "deleteGroupConfirm": "Delete {{name}}? Its fans go to {{others}}.",
+    "autoConfirm": "The server goes back to controlling its fans on its own.",
+    "autoKeeps": "Your groups stay saved: you can turn them on again from here.",
+    "savedGroups": "Saved groups, not active",
+    "turnOn": "Turn on again",
+    "showPicture": "Show the drawing",
+    "recogniseHow": "It keeps all fans at 30% and raises them to 50% one at a time, to find out which command moves which fan. Then they go back to what they were doing.",
     "pickFansFor": "Now choose the fans that should follow {{name}}.",
     "drawing": "Server model",
-    "drawingAuto": "Automatic",
-    "drawingRead": "Automatic, read from the server",
     "drawingOther": "Another server, not in this list",
-    "serverType": "Type",
     "tower": "Tower",
     "modelName": "Model name",
     "drawingNotSaved": "The server model could not be saved.",
@@ -1067,6 +1127,19 @@
       "serial": "Serial port",
       "video": "Video port",
       "mainboard": "System board"
+    },
+    "pick": {
+      "title": "Which server is it?",
+      "hint": "Pick the one with the same front. The bezels are off, so you can see what is behind them.",
+      "search": "Search for a model",
+      "all": "All",
+      "auto": "Recognize it automatically",
+      "autoHint": "The name comes from the server once it answers.",
+      "recognised": "recognized automatically",
+      "other": "Not in the list? Pick its height",
+      "none": "No model with this name.",
+      "choose": "Choose the model",
+      "change": "Change"
     }
   }
 }

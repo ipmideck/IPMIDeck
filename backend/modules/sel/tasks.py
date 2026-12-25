@@ -7,6 +7,7 @@ import logging
 
 from backend.core.crypto import decrypt
 from backend.core.ipmitool import IpmitoolMissingError
+from backend.core.notifications import notifier
 from backend.modules import get_ctx
 from backend.modules.sel import cache
 
@@ -91,6 +92,7 @@ async def _announce_new_events(ctx, server_id: str, entries: list[dict]) -> None
             message=" · ".join(p for p in (ev.get("event_type"), ev.get("description")) if p),
             value=0,
         )
+        notifier.log_event(server_id, severity, ev)
     if newest != _last_seen_sel_id[server_id]:
         await set_bookmark(server_id, newest)
 

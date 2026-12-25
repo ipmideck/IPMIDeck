@@ -27,14 +27,17 @@ NOTE (lifespan re-mount): each `with TestClient(app)` re-enters lifespan, which 
 """
 
 import asyncio
+import json
+import threading
 import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 import backend.main as bm
-from backend.core import updates
+from backend.core import telegram, updates
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 IPMI_FIXTURES_DIR = FIXTURES_DIR / "ipmi"
@@ -57,6 +60,73 @@ def _update_lookups_never_reach_the_network():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(updates, "_urlopen", refuse)
         yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _telegram_is_never_contacted():
+    """Same backstop: outside ``fake_telegram`` the address is a local port nobody listens on."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(telegram, "API_BASE", "http://127.0.0.1:9")
+        yield
+
+
+class FakeTelegram:
+    """Answers like the Bot API, from this machine. ``replies`` replaces the answer of a method
+    with a (status, body) pair, a raw bytes body or a function called before answering."""
+
+    TOKEN = "123456789:" + "Fake-token_for-the-tests-0123456789"
+
+    def __init__(self):
+        self.calls: list[tuple[str, dict]] = []
+        self.replies: dict[str, object] = {}
+
+    @property
+    def sent(self) -> list[str]:
+        return [body["text"] for method, body in self.calls if method == "sendMessage"]
+
+    def answer(self, path: str, body: dict) -> tuple[int, object]:
+        token, _, method = path.removeprefix("/bot").partition("/")
+        self.calls.append((method, body))
+        reply = self.replies.get(method)
+        if callable(reply):
+            reply = reply()
+        if reply is not None:
+            return reply if isinstance(reply, tuple) else (200, reply)
+        if token != self.TOKEN:
+            return 401, {"ok": False, "error_code": 401, "description": "Unauthorized"}
+        result = {"getMe": {"id": 1, "username": "test_deck_bot"}, "getUpdates": []}
+        return 200, {"ok": True, "result": result.get(method, {"message_id": 1})}
+
+
+@pytest.fixture
+def fake_telegram(monkeypatch):
+    fake = FakeTelegram()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            status, answer = fake.answer(self.path, body)
+            raw = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+            try:
+                self.send_response(status)
+                if status == 302:
+                    self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            except OSError:
+                pass  # the caller did not wait for the answer
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(telegram, "API_BASE", f"http://127.0.0.1:{server.server_port}")
+    yield fake
+    server.shutdown()
+    server.server_close()
 
 
 def _set_temp_env(tmp_path, monkeypatch) -> None:

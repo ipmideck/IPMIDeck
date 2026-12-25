@@ -15,7 +15,8 @@
     "refresh": "Odśwież",
     "reset": "Resetuj",
     "done": "Gotowe",
-    "retry": "Spróbuj ponownie"
+    "retry": "Spróbuj ponownie",
+    "about": "Informacje: {{name}}"
   },
   "language": {
     "label": "Język"
@@ -38,6 +39,7 @@
   "header": {
     "logout": "Wyloguj",
     "logoutAria": "Wyloguj się",
+    "logoutFailed": "Nie wylogowano: IPMIDeck nie odpowiada. Spróbuj ponownie, gdy wróci.",
     "switchServer": "Zmień serwer",
     "backendDisconnected": "Backend rozłączony",
     "live": "Na żywo",
@@ -47,9 +49,12 @@
   "sidebar": {
     "platform": "Platforma",
     "system": "System",
-    "noServer": "Brak serwera",
     "noServersConfigured": "Brak skonfigurowanych serwerów",
-    "manageServers": "Zarządzaj serwerami"
+    "manageServers": "Zarządzaj serwerami",
+    "moreServers_one": "Jeszcze {{count}} serwer",
+    "moreServers_few": "Jeszcze {{count}} serwery",
+    "moreServers_many": "Jeszcze {{count}} serwerów",
+    "moreServers_other": "Jeszcze {{count}} serwera"
   },
   "banner": {
     "demoText": "Działanie w trybie demo — brak podłączonego sprzętu",
@@ -59,7 +64,7 @@
     "disconnected": "Backend rozłączony",
     "disconnectedDetail": "Dane czujników na żywo i zdalne sterowanie są niedostępne. Wciąż widoczne wartości odzwierciedlają ostatni znany stan.",
     "ipmitoolMissing": "ipmitool nie jest zainstalowany",
-    "ipmitoolMissingDetail": "Żaden serwer nie jest osiągalny, dopóki nie zostanie zainstalowany na komputerze, na którym działa IPMIDeck.",
+    "ipmitoolMissingDetail": "Żaden serwer nie jest osiągalny, dopóki ipmitool nie zostanie zainstalowany na komputerze, na którym działa IPMIDeck.",
     "ipmitoolCopy": "Kopiuj polecenie",
     "ipmitoolCopied": "Skopiowano",
     "ipmitoolRecheck": "Sprawdź ponownie",
@@ -148,7 +153,7 @@
     "retry": "Spróbuj ponownie",
     "open": "Nowości i instalacja",
     "upgradeLabel": "Dostępna jest wersja {{version}}: zobacz nowości i ją zainstaluj",
-    "upgradeSecurityLabel": "Wersja {{version}} to wydanie bezpieczeństwa: zobacz nowości i ją zainstaluj",
+    "upgradeSecurityLabel": "Wersja {{version}} to aktualizacja zabezpieczeń: zobacz nowości i ją zainstaluj",
     "toastDetail": "Zobacz, co się zmieniło, i zainstaluj ją stąd.",
     "toastAction": "Zobacz nowości",
     "reason": {
@@ -199,6 +204,7 @@
       "applied_unverified": "Wysłane, niepotwierdzone obrotami wentylatorów",
       "rejected": "Odrzucone przez BMC",
       "failsafe_rejected": "Tryb bezpieczeństwa odrzucony przez BMC",
+      "failsafe_not_applied": "Tryb bezpieczeństwa jeszcze niewłączony: BMC nie odpowiada",
       "failsafe_auto": "Tryb bezpieczeństwa: wentylatory oddane do BMC",
       "failsafe_fixed": "Tryb bezpieczeństwa: wentylatory na stałe {{speed}}%"
     }
@@ -385,7 +391,7 @@
     "language": "Język",
     "datetime": {
       "title": "Data i godzina",
-      "hint": "Domyślne zachowuje zwykły format każdego ekranu. Zapisywane na serwerze dla każdej przeglądarki; dziennik zdarzeń zachowuje własny zegar BMC.",
+      "hint": "Ustawienie domyślne zachowuje zwykły format każdego ekranu. Zapisywane na serwerze dla każdej przeglądarki; dziennik zdarzeń zachowuje własny zegar BMC.",
       "timeZone": "Strefa czasowa",
       "timeZoneBrowser": "Ta przeglądarka ({{zone}})",
       "clock": "Zegar",
@@ -467,7 +473,7 @@
       "autoRecoverHint": "Jeśli serwer przejdzie w tryb offline, gdy FanPilot jest aktywny, przywróć tryb wentylatorów BMC-auto.",
       "saveFailed": "Nie udało się zapisać ustawienia FanPilot",
       "resumeThresholdLabel": "Próg wznowienia (godziny)",
-      "resumeThresholdHint": "Jeśli IPMIDeck uruchomi się ponownie w tym czasie, FanPilot wznowi pracę od miejsca przerwania. Później zadziała tryb awaryjny poniżej.",
+      "resumeThresholdHint": "Jeśli IPMIDeck uruchomi się ponownie w tym czasie, FanPilot wznowi pracę od miejsca przerwania. Później zadziała zachowanie awaryjne ustawione poniżej.",
       "resumeThresholdSaved": "Próg wznowienia zapisany",
       "failsafeLabel": "Zachowanie awaryjne",
       "failsafeHint": "Co robi FanPilot, gdy serwer przejdzie w tryb offline lub jego czujniki staną się nieaktualne.",
@@ -478,12 +484,43 @@
     },
     "alerting": {
       "enableNotifications": "Włącz powiadomienia przeglądarki",
-      "enableNotificationsHint": "Powiadamia, gdy ta karta jest w tle. Wymaga uprawnienia przeglądarki.",
+      "enableNotificationsHint": "Gdy ta karta jest w tle.",
       "permissionGranted": "Uprawnienie przeglądarki: udzielone",
       "permissionDenied": "Uprawnienie przeglądarki: odmówione. Dostosuj w ustawieniach przeglądarki.",
       "permissionPending": "Uprawnienie przeglądarki: jeszcze nieproszone",
-      "permissionUnsupported": "Przeglądarka nie obsługuje powiadomień",
-      "severityFilter": "Tylko zdarzenia krytyczne i ostrzeżenia pojawiają się jako toasty/powiadomienia. Zdarzenia informacyjne pozostają w Dzienniku zdarzeń."
+      "permissionUnsupported": "Przeglądarka nie obsługuje powiadomień"
+    },
+    "telegram": {
+      "description": "Wiadomość w Telegramie o problemach i ostrzeżeniach.",
+      "token": "Token bota",
+      "tokenHint": "Napisz /newbot do <a>@BotFather</a> i wklej tutaj token.",
+      "chat": "Czat",
+      "chatHint": "Napisz wiadomość do <a>@{{bot}}</a>, a potem naciśnij przycisk.",
+      "findChat": "Znajdź mój czat",
+      "whichChat": "Wybierz swój czat",
+      "chatNumber": "Albo numer czatu",
+      "enabled": "Wysyłaj powiadomienia",
+      "destination": "@{{bot}} pisze do: {{chat}}",
+      "test": "Wyślij wiadomość testową",
+      "testSent": "Wysłano: zajrzyj do Telegrama",
+      "changeChat": "Zmień czat",
+      "changeToken": "Zmień token",
+      "remove": "Usuń",
+      "removeConfirm": "Usuwa token, czat i te ustawienia. Bot pozostaje w Telegramie.",
+      "what": "O czym informować",
+      "warnings": "Także ostrzeżenia, nie tylko problemy krytyczne",
+      "servers": "Które serwery",
+      "allServers": "Wszystkie serwery",
+      "lastFailed": "Ostatnia wiadomość nie została wysłana. {{reason}}",
+      "requestFailed": "IPMIDeck nie odpowiedział. Spróbuj ponownie.",
+      "kinds": {
+        "temperature": "Zbyt wysokie temperatury",
+        "sensors": "Wentylatory, napięcia i pobór mocy poza zakresem",
+        "connection": "Serwer nie odpowiada",
+        "fans": "FanPilot osiągnął limit lub się zatrzymał",
+        "events": "Nowe wpisy w dzienniku zdarzeń",
+        "power": "Nieoczekiwane włączenie lub wyłączenie"
+      }
     },
     "energy": {
       "title": "Liczniki energii",
@@ -563,7 +600,7 @@
       "securityDescription": "Określ, czy IPMIDeck wymaga logowania.",
       "securityOn": "Włączone",
       "securityOff": "Wyłączone",
-      "notificationsDescription": "Otrzymuj powiadomienia przeglądarki o zdarzeniach krytycznych i ostrzeżeniach.",
+      "notificationsDescription": "Otrzymuj zdarzenia krytyczne i ostrzeżenia w tej przeglądarce i w Telegramie.",
       "energyDescription": "Ustaw walutę wyświetlania i zresetuj liczniki energii.",
       "energyCurrencyHint": "Używana do wyświetlania kosztów energii na pulpicie.",
       "appearanceDescription": "Wybierz motyw, język interfejsu oraz format daty i godziny.",
@@ -772,19 +809,9 @@
     "title": "FanPilot",
     "profiles": "Profile",
     "createProfile": "Utwórz profil",
-    "backendDisconnected": "Backend rozłączony",
-    "profileNamePlaceholder": "Nazwa profilu...",
-    "create": "Utwórz",
-    "cancel": "Anuluj",
     "active": "Aktywny",
-    "noProfilesHint": "Nie znaleziono profili. Backend może się jeszcze ładować.",
     "editorHint": "Kliknij, aby dodać punkt, i przeciągnij, aby go przesunąć. Aby usunąć, użyj × pod wykresem lub prawego przycisku myszy.",
-    "moreCount_one": "+ {{count}} więcej",
-    "moreCount_few": "+ {{count}} więcej",
-    "moreCount_many": "+ {{count}} więcej",
-    "moreCount_other": "+ {{count}} więcej",
     "collapse": "Zwiń",
-    "profileSettings": "Ustawienia profilu",
     "sourceSensors": "Czujniki źródłowe",
     "sourceSensorsHint": "Zaznacz od 1 do {{max}} czujników. Próg bezpieczeństwa zawsze pilnuje najgorętszego.",
     "sensorMode": "Łączenie odczytów",
@@ -807,9 +834,6 @@
     "loadingProfilesDescription": "Pobieranie profili wentylatora z serwera.",
     "noProfilesTitle": "Brak profili wentylatora",
     "noProfilesDescription": "Utwórz profil, aby zdefiniować niestandardową krzywą wentylatora dla tego serwera.",
-    "createProfileCta": "Utwórz profil",
-    "selectProfileTitle": "Wybierz profil",
-    "selectProfileDescription": "Wybierz profil z lewego panelu, aby wyświetlić i edytować jego krzywą wentylatora.",
     "noServerTitle": "Nie wybrano serwera",
     "noServerDescription": "Wybierz serwer z paska bocznego, aby zarządzać profilami i krzywymi wentylatorów.",
     "fanMode": "Tryb wentylatora",
@@ -897,7 +921,13 @@
     "detectingTest": "Próba polecenia {{number}}: wentylator, który przyspieszy, należy do niego.",
     "detectingEnd": "Gotowe: oddawanie wentylatorów serwerowi.",
     "oneFan": "Ten serwer zgłasza tylko jeden wentylator, więc nie ma czego rozróżniać: każde polecenie steruje wszystkimi zamontowanymi wentylatorami.",
-    "follows": "Według {{names}} · histereza {{hysteresis}} °C · limit {{limit}} °C"
+    "follows": "Według {{names}} · histereza {{hysteresis}} °C · limit {{limit}} °C",
+    "newProfile": "Nowy profil",
+    "profileName": "Nazwa",
+    "startFrom": "Zacznij od tej krzywej",
+    "nowGives": "Teraz, przy {{temp}} °C, wentylatory pracowałyby z prędkością {{speed}}%.",
+    "editCurve": "Edytuj krzywą profilu {{name}}",
+    "viewCurve": "Krzywa: {{name}}"
   },
   "shortcuts": {
     "title": "Skróty klawiszowe",
@@ -931,7 +961,19 @@
   "alert": {
     "criticalTitle": "IPMIDeck — Zdarzenie krytyczne",
     "warningTitle": "IPMIDeck — Ostrzeżenie",
-    "fanpilotRecovered": "FanPilot przywrócił BMC-auto na {{name}} (serwer offline)"
+    "fanpilotRecovered": "FanPilot przywrócił BMC-auto na {{name}} (serwer offline)",
+    "text": {
+      "too_hot": "{{value}} °C, limit to {{limit}} °C",
+      "curve_empty": "Krzywa profilu „{{profile}}” nie ma punktów: wentylatory na 100% do czasu poprawienia.",
+      "curve_unreadable": "Nie można odczytać krzywej profilu „{{profile}}”: wentylatory na 100% do czasu poprawienia.",
+      "write_rejected": "Serwer odrzucił polecenie dla wentylatorów: działa tryb bezpieczeństwa.",
+      "source_missing": "Tej temperatury już nie ma: działa tryb bezpieczeństwa.",
+      "sensor_garbage": "Niemożliwa wartość ({{value}} °C): działa tryb bezpieczeństwa.",
+      "fan_groups_unusable": "Grupy wentylatorów nie pasują już do tego serwera: działa tryb bezpieczeństwa.",
+      "fans_not_returned": "Po wykrywaniu nie udało się oddać wentylatorów serwerowi. Ustaw tryb wentylatorów ponownie.",
+      "resume_rejected": "Serwer odrzucił stałą prędkość wentylatorów przy ponownym uruchomieniu IPMIDeck.",
+      "monitoring_only": "Na tym serwerze IPMIDeck może tylko odczytywać wentylatory. Jeśli producent jest błędny, zmień go w ustawieniach."
+    }
   },
   "vendors": {
     "dell": "Dell",
@@ -947,7 +989,7 @@
     "monitoringOnly": "Tylko monitorowanie"
   },
   "updates": {
-    "unreleased": "Niewydane",
+    "unreleased": "Niewydana",
     "installed": "Zainstalowana",
     "securityRelease": "Bezpieczeństwo",
     "changelogTitle": "Co się zmieniło",
@@ -958,7 +1000,7 @@
     "viewRelease": "Informacje o wydaniu",
     "viewAllReleases": "Wszystkie wydania",
     "updateAvailable": "Dostępna jest wersja {{version}}",
-    "securityUpdateAvailable": "Wersja {{version}} to wydanie zabezpieczeń",
+    "securityUpdateAvailable": "Wersja {{version}} to aktualizacja zabezpieczeń",
     "new": "nowa",
     "openChangelog": "Otwórz historię wersji",
     "openChangelogFor": "Wersja {{version}} — otwórz historię wersji",
@@ -1011,8 +1053,8 @@
     "viewRack": "Szafa"
   },
   "rack": {
-    "picture": "Szafa z twoimi serwerami",
-    "preparing": "Przygotowuję szafę…",
+    "picture": "Szafa z Twoimi serwerami",
+    "preparing": "Przygotowywanie szafy…",
     "no3d": "Ta przeglądarka nie potrafi wyświetlić 3D. Odczyty i sterowanie nadal działają.",
     "back": "Wróć do szafy",
     "zoomIn": "Powiększ",
@@ -1026,26 +1068,44 @@
     "power": "Zasilanie",
     "exhaust": "Powietrze wylotowe",
     "selectAll": "Zaznacz wszystkie",
-    "selectNone": "Odznacz wszystkie",
     "backToAuto": "Wróć do trybu automatycznego",
     "noFanControl": "IPMIDeck nie może regulować wentylatorów tego serwera.",
     "oneSpeed": "Ten serwer nadaje wszystkim wentylatorom tę samą prędkość.",
-    "pickFans": "Wybierz wentylatory do regulacji, tutaj lub na rysunku.",
+    "pickFans": "Kliknij jeden lub więcej wentylatorów, tutaj lub na rysunku: wybrane razem tworzą grupę.",
     "allFans": "Wszystkie wentylatory",
     "otherFans": "Pozostałe wentylatory",
     "otherFansHint": "Automatyczne sterowanie serwera działa tylko dla wszystkich wentylatorów razem: wybierz, co mają robić te.",
-    "pickProcessor": "Kliknij procesor na rysunku, aby te wentylatory reagowały na jego temperaturę.",
+    "pickProcessor": "Kliknij na rysunku procesor, powietrze wlotowe lub wylotowe, aby te wentylatory reagowały na jego temperaturę.",
+    "recogniseFirst": "Aby sterować tylko tymi wentylatorami, aplikacja musi najpierw je wykryć: minuta lub dwie, tylko jeden raz. Usłyszysz, jak zmieniają prędkość.",
+    "setTogether": "Ustaw wszystkie razem",
+    "createGroup": "Utwórz grupę",
+    "speed": "Prędkość",
+    "followTemperature": "Według temperatury",
+    "profile": "Profil",
+    "limits": "Histereza {{hysteresis}} °C · limit {{limit}} °C",
+    "editGroup": "Edytuj: {{name}}",
+    "saveChanges": "Zapisz zmiany",
+    "newInstead": "Utwórz nową grupę",
+    "nameTaken": "Inna grupa ma już taką nazwę.",
+    "pickSome": "Wybierz co najmniej jeden wentylator.",
+    "groupsGone": "Bez wentylatorów, więc usunięte: {{names}}",
+    "comeBack": "Razem z nią znów aktywne: {{names}}",
+    "deleteGroup": "Usuń grupę",
+    "deleteGroupConfirm": "Usunąć: {{name}}? Jej wentylatory przejdą do: {{others}}.",
+    "autoConfirm": "Serwer znów sam steruje wentylatorami.",
+    "autoKeeps": "Grupy pozostają zapisane: możesz je tu ponownie włączyć.",
+    "savedGroups": "Zapisane grupy, nieaktywne",
+    "turnOn": "Włącz ponownie",
+    "showPicture": "Pokaż rysunek",
+    "recogniseHow": "Utrzymuje wszystkie na 30% i podnosi je do 50% po jednym, aby ustalić, które polecenie steruje którym wentylatorem. Potem wracają do poprzedniej pracy.",
     "pickFansFor": "Teraz wybierz wentylatory, które mają reagować na {{name}}.",
     "drawing": "Model serwera",
-    "drawingAuto": "Automatycznie",
-    "drawingRead": "Automatycznie, odczytany z serwera",
     "drawingOther": "Inny serwer, spoza listy",
-    "serverType": "Typ",
-    "tower": "Wieża",
+    "tower": "Obudowa tower",
     "modelName": "Nazwa modelu",
     "drawingNotSaved": "Nie udało się zapisać modelu serwera.",
     "opening": "Przygotowywanie rysunku…",
-    "bezels": "Osłony przednie",
+    "bezels": "Maskownice przednie",
     "catalog": {
       "picture": "Szafa ze wszystkimi serwerami narysowanymi w 3D",
       "contents": "Co jest w środku",
@@ -1071,6 +1131,19 @@
       "serial": "Port szeregowy",
       "video": "Port wideo",
       "mainboard": "Płyta główna"
+    },
+    "pick": {
+      "title": "Który to serwer?",
+      "hint": "Wybierz ten z takim samym przodem. Maskownice są zdjęte, żeby było widać, co jest za nimi.",
+      "search": "Szukaj modelu",
+      "all": "Wszystkie",
+      "auto": "Rozpoznaj automatycznie",
+      "autoHint": "Nazwę podaje serwer, gdy odpowie.",
+      "recognised": "rozpoznany automatycznie",
+      "other": "Nie ma go na liście? Wybierz wysokość",
+      "none": "Brak modelu o tej nazwie.",
+      "choose": "Wybierz model",
+      "change": "Zmień"
     }
   }
 }

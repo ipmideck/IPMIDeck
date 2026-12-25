@@ -25,9 +25,17 @@ if [ "$(id -u)" = "0" ]; then
             echo "ipmideck: could not take ownership of $DATA_DIR — continuing" >&2
         chmod 700 "$DATA_DIR" 2>/dev/null || :
     fi
+    # Without SETUID and SETGID (cap_drop: ALL) root cannot become another user. It has nothing
+    # left to give up either, so go on as it is. An unknown user is still an error.
+    if id "$APP_USER" >/dev/null 2>&1 &&
+        ! setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups true 2>/dev/null; then
+        echo "ipmideck: cannot switch to $APP_USER, still root — allow SETUID and SETGID, or set a user" >&2
+        exec "$@"
+    fi
     # --init-groups so the process gets the user's supplementary groups; exec so uvicorn
     # replaces this shell as PID 1 and keeps receiving SIGTERM for a graceful shutdown.
-    exec setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups "$@"
+    # --no-new-privs: nothing it starts can become root again.
+    exec setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups --no-new-privs "$@"
 fi
 
 exec "$@"

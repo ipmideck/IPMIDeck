@@ -109,7 +109,7 @@ export function SystemSection({ headingRef }: SystemSectionProps) {
         setKeyPath(r.key_path);
         toast.success(t("settings.network.genCertDone"));
       } else {
-        toast.error(r.error || t("settings.network.saveFailed"));
+        toast.error(refusalText(r.error, t("settings.network.saveFailed")));
       }
     } catch {
       toast.error(t("settings.network.saveFailed"));
@@ -123,7 +123,7 @@ export function SystemSection({ headingRef }: SystemSectionProps) {
     try {
       const r = await put<{ success: boolean; error?: string }>("/api/system/https", { https: next });
       if (!r.success) {
-        toast.error(r.error || t("settings.network.saveFailed"));
+        toast.error(refusalText(r.error, t("settings.network.saveFailed")));
         return;
       }
       setHttps(next);

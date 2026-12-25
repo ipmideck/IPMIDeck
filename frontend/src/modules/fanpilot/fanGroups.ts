@@ -63,6 +63,16 @@ export interface GroupSpeed {
   speed_pct: number;
 }
 
+/**
+ * How fast the group at `place` goes now. By its name: groups and speeds are not always read at the
+ * same moment. The place only tells apart two groups with the same name.
+ */
+export function speedOf(groups: FanGroup[], place: number, live: GroupSpeed[] | null | undefined): number | undefined {
+  const { name } = groups[place];
+  const now = live?.[place]?.name === name ? live[place] : live?.find((g) => g.name === name);
+  return now?.speed_pct;
+}
+
 /** "CPU 60% · Disks 25%" */
 export const groupSpeedsText = (groups: GroupSpeed[]) =>
   groups.map((g) => `${g.name} ${g.speed_pct}%`).join(" · ");

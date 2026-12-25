@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from backend.core.i18n import get_lang, t
 from backend.core.ipmitool import ipmi_failure
+from backend.core.notifications import notifier
 from backend.modules import get_ctx
 
 router = APIRouter()
@@ -103,6 +104,7 @@ async def power_command(server_id: str, body: PowerAction, lang: str = Depends(g
         await ctx.db.commit()
         return {"success": False, "error": t("credentials_unreadable", lang)}
 
+    notifier.power_requested(server_id, body.action)
     try:
         result = await ctx.ipmi.power_command(host, user, pwd, body.action)
 

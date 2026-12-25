@@ -249,7 +249,7 @@ class _WS:
     def __init__(self) -> None:
         self.alerts, self.status = [], []
 
-    async def broadcast_alert(self, server_id, severity, sensor, message, value):
+    async def broadcast_alert(self, server_id, severity, sensor, message, value, **_words):
         self.alerts.append((severity, message))
 
     async def broadcast_fanpilot_status(self, **msg):

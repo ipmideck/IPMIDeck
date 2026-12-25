@@ -89,7 +89,7 @@ export function AppearanceSection({ headingRef }: AppearanceSectionProps) {
 
       <DateTimeGroup />
 
-      <FieldGroup>
+      <FieldGroup className="max-md:hidden">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
           <p className="text-sm text-muted-foreground">{t("settings.sections.appearanceTourHint")}</p>
           <button type="button" onClick={startTour} className={secondaryBtnClass}>

@@ -8,6 +8,7 @@ import {
   type Step,
   type TooltipRenderProps,
 } from "react-joyride";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useTourStore } from "@/stores/tour-store";
 import { useUIOverlayStore } from "@/stores/ui-overlay-store";
 
@@ -128,6 +129,8 @@ export function OnboardingTour() {
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
+  // It points at the side menu and teaches the keyboard: a phone has neither.
+  const wide = useMediaQuery("(min-width: 768px)");
   const run = useTourStore((s) => s.run);
   const seen = useTourStore((s) => s.seen);
   const markSeen = useTourStore((s) => s.markSeen);
@@ -242,11 +245,11 @@ export function OnboardingTour() {
   // Not on bare mount, and never on non-"/" paths (so the targeted steps always
   // have anchors when the tour fires on first login).
   useEffect(() => {
-    if (!seen && location.pathname === "/") {
+    if (!seen && wide && location.pathname === "/") {
       start();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seen, location.pathname]);
+  }, [seen, wide, location.pathname]);
 
   // Robustness (F3): clear the overlay flag whenever the tour is not running for
   // any reason (e.g. a stop path that never emits FINISHED/SKIPPED). The RUNNING
@@ -288,7 +291,7 @@ export function OnboardingTour() {
   return (
     <Joyride
       steps={steps}
-      run={run}
+      run={run && wide}
       continuous
       onEvent={handleEvent}
       tooltipComponent={TourTooltip}

@@ -290,6 +290,7 @@ export function CommandPalette() {
               clickable. Non-modal Radix renders no overlay of its own here. */}
           <Dialog.Content
             aria-label={t("palette.label")}
+            aria-describedby={undefined}
             // Stable anchor for the onboarding tour's command step (260608-7kj
             // step-6 fix): the tour targets this element with a SIDE placement so
             // its tooltip renders OUTSIDE the palette rectangle (not centered
@@ -327,6 +328,7 @@ export function CommandPalette() {
           internal RadixDialog.Content, satisfying Radix's DialogTitle
           accessibility requirement (F1). The palette has no visible title. */}
       <Dialog.Title className="sr-only">{t("palette.label")}</Dialog.Title>
+      <Dialog.Description className="sr-only">{t("palette.placeholder")}</Dialog.Description>
       {paletteInner}
     </Command.Dialog>
   );

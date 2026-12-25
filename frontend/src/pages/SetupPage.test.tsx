@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -216,14 +216,19 @@ describe("the setup wizard's update question", () => {
     renderWizardAtAuthStep();
     await goToAuthStep(user);
     const vendor = screen.getByLabelText("Vendor") as HTMLSelectElement;
-    const model = screen.getByLabelText("Server model") as HTMLSelectElement;
-    await user.selectOptions(model, await screen.findByRole("option", { name: /ProLiant DL380 Gen9/ }));
-    expect(vendor.value).toBe("hpe");
-    await user.selectOptions(vendor, "lenovo");
-    expect(model.value).toBe("");
+    const pick = async (name: RegExp) => {
+      await user.click(screen.getByRole("button", { name: /Choose the model|Change/ }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    };
+    // A drawn server says its own vendor, so nobody is asked for it.
+    await pick(/^ProLiant DL380 Gen9/);
+    expect(vendor.isConnected).toBe(false);
+    expect(screen.getByRole("button", { name: /ProLiant DL380 Gen9/ })).toBeTruthy();
 
-    await user.selectOptions(model, "Another server, not in this list");
-    await user.selectOptions(screen.getByLabelText("Type"), "1U");
+    await pick(/^1U$/);
+    expect((screen.getByLabelText("Vendor") as HTMLSelectElement).value).toBe("hpe");
+    await user.selectOptions(screen.getByLabelText("Vendor"), "lenovo");
     await user.type(screen.getByLabelText("Model name"), "ThinkSystem SR630");
     await user.type(screen.getByLabelText(/setup\.server\.name|server name/i), "Lab");
     await user.type(screen.getByLabelText(/setup\.server\.host|host/i), "192.0.2.10");

@@ -7,13 +7,14 @@ import ipaddress
 import logging
 import re
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.core.i18n import get_lang, t
 from backend.core.ipmitool import ipmi_failure
+from backend.core.notifications import notifier
 
 logger = logging.getLogger("ipmideck.servers")
 
@@ -80,6 +81,11 @@ def _validate_host(host: str) -> bool:
     return bool(_HOSTNAME_RE.match(h))
 
 
+# json.loads accepts NaN and Infinity, but no answer can carry them: one such price stored
+# would take down the whole list of servers.
+Price = Annotated[float, Field(allow_inf_nan=False)]
+
+
 class ServerCreate(BaseModel):
     name: str
     description: str = ""
@@ -90,7 +96,7 @@ class ServerCreate(BaseModel):
     vendor: Vendor = "dell"
     color: str = ""
     # 04-W2-02: per-server energy tariff (€/kWh, USD/kWh, etc.). NULL = not configured.
-    cost_per_kwh: float | None = None
+    cost_per_kwh: Price | None = None
 
 
 class ServerUpdate(BaseModel):
@@ -106,7 +112,7 @@ class ServerUpdate(BaseModel):
     color: str | None = None
     # 04-W2-02: per-server energy tariff. Explicit null clears; omitted leaves unchanged
     # (handled via model_dump(exclude_unset=True) in update_server).
-    cost_per_kwh: float | None = None
+    cost_per_kwh: Price | None = None
 
 
 @router.get("")
@@ -160,6 +166,8 @@ async def create_server(body: ServerCreate, lang: str = Depends(get_lang)):
         ),
     )
     await db.commit()
+    from backend.modules.sensors.tasks import wake_loop
+    wake_loop()  # its first read now, not at the next round
     return {"success": True, "server_id": server_id}
 
 
@@ -186,6 +194,8 @@ async def update_server(server_id: str, body: ServerUpdate, lang: str = Depends(
     # explicit-vs-omitted distinction so the frontend can set cost_per_kwh = null
     # (clear tariff) OR set it to 0.0 OR omit it entirely (leave unchanged).
     payload = body.model_dump(exclude_unset=True)
+    if payload.get("host") is None:
+        payload.pop("host", None)  # null is no address: the same as not sending it
 
     # 04-W2-02: light validation on the tariff field.
     if "cost_per_kwh" in payload and payload["cost_per_kwh"] is not None and payload["cost_per_kwh"] < 0:
@@ -210,7 +220,7 @@ async def update_server(server_id: str, body: ServerUpdate, lang: str = Depends(
     # The comparison is against the STORED host, not against whether the field was sent: the
     # edit form submits the host on every save, so testing for its presence would reject
     # ordinary renames.
-    existing = await db.fetchone("SELECT host FROM servers WHERE id = ?", (server_id,))
+    existing = await db.fetchone(_BEFORE_LEAVING, (server_id,))
     if existing and "host" in payload and payload["host"] != existing["host"]:
         if not body.username or not body.password:
             return {
@@ -249,23 +259,50 @@ async def update_server(server_id: str, body: ServerUpdate, lang: str = Depends(
 
     updates.append("updated_at = CURRENT_TIMESTAMP")
     params.append(server_id)
-    if "host" in payload:
-        # Read the address being replaced before the update overwrites it: the per-BMC
-        # command lock is keyed by address, so moving a server to a different BMC would
-        # otherwise strand the old one's semaphore for the process lifetime.
-        previous = await db.fetchone("SELECT host FROM servers WHERE id = ?", (server_id,))
-        previous_host = previous["host"] if previous else None
-    else:
-        previous_host = None
     await db.execute(f"UPDATE servers SET {', '.join(updates)} WHERE id = ?", tuple(params))
     await db.commit()
-    if previous_host and previous_host != payload.get("host"):
+    # No vendor stored means Dell, so saying it now changes nothing.
+    changed = existing and [
+        k for k in ("host", "vendor") if payload.get(k) and payload[k] != (existing[k] or "dell")
+    ]
+    if changed and "host" in changed:
+        # What was known of the old address (it did not answer) does not hold back the new one.
+        from backend.modules.sensors import tasks as sensor_tasks
+        sensor_tasks.forget_server(server_id)
+        sensor_tasks.wake_loop()
+    if changed:
+        await _leave_fans(existing)
+    if changed and "host" in changed:
+        # The per-BMC command lock is keyed by address: moving a server to a different BMC would
+        # otherwise strand the old one's semaphore for the process lifetime.
         try:
             from backend.main import ipmi_service
-            ipmi_service.forget_host(previous_host)
+            ipmi_service.forget_host(existing["host"])
         except Exception:
-            logger.debug("Could not release the lock for %s", previous_host, exc_info=True)
+            logger.debug("Could not release the lock for %s", existing["host"], exc_info=True)
     return {"success": True}
+
+
+# What release_fans needs to know, read before the change.
+_BEFORE_LEAVING = (
+    "SELECT id, host, username_enc, password_enc, vendor, fanpilot_enabled, fan_desired_mode "
+    "FROM servers WHERE id = ?"
+)
+
+
+async def _leave_fans(server: dict) -> None:
+    """Hand the fans back to a BMC that IPMIDeck will not control any more.
+
+    After the change is saved, so that the curve loop has already let go of them.
+    """
+    from backend.modules import get_ctx
+    from backend.modules.fanpilot.tasks import release_fans, wake_loop
+
+    try:
+        await release_fans(get_ctx(), server)
+        wake_loop()
+    except Exception:
+        logger.exception("Could not give the fans of %s back", server["id"])
 
 
 def _purge_server_state(server_id: str, host: str | None) -> None:
@@ -289,6 +326,7 @@ def _purge_server_state(server_id: str, host: str | None) -> None:
             logger.debug("Could not clear state for %s", server_id, exc_info=True)
 
     _try(lambda: ws_manager.clear_server(server_id))
+    _try(lambda: notifier.forget_server(server_id))
     for module in ("sensors", "power", "sel", "fanpilot"):
         def _clear(module=module):
             mod = importlib.import_module(f"backend.modules.{module}.tasks")
@@ -308,8 +346,7 @@ def _purge_server_state(server_id: str, host: str | None) -> None:
 async def delete_server(server_id: str):
     from backend.modules.sel.tasks import bookmark_key
     from backend.main import db
-    # Read the host before the row is gone — it keys the per-BMC command lock.
-    row = await db.fetchone("SELECT host FROM servers WHERE id = ?", (server_id,))
+    row = await db.fetchone(_BEFORE_LEAVING, (server_id,))
     await db.execute("DELETE FROM servers WHERE id = ?", (server_id,))
     # The event-log bookmark has no foreign key, so the cascade does not reach it. The second key
     # is the one earlier versions used.
@@ -318,6 +355,8 @@ async def delete_server(server_id: str):
         (bookmark_key(server_id), f"sel:last_seen_id:{server_id}"),
     )
     await db.commit()
+    if row:
+        await _leave_fans(row)
     _purge_server_state(server_id, row["host"] if row else None)
     return {"success": True}
 

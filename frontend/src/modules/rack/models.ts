@@ -1,35 +1,15 @@
+import { recognise, type ModelPick } from "@/modules/rack/drawn";
 import type { ModelPart, ModelSpec } from "@/modules/rack/engine/model.js";
 
-/** The models somebody has drawn: every file in models/. The plain name of a server comes first. */
+/** The drawings themselves: every file in models/. */
 export const MODELS = Object.values(
   import.meta.glob<ModelSpec>("./models/*.json", { eager: true, import: "default" })
 ).sort((a, b) => a.id.localeCompare(b.id));
 
-/**
- * The model of a server: the one chosen by hand, otherwise the first that stands for one of its
- * names, the most telling name first. No name tells the versions of a server apart, so those can
- * only be chosen.
- */
+/** The drawing of a server, by its names or as chosen by hand. */
 export function drawnModel(names: string[], chosen?: ModelPick): ModelSpec | null {
-  if (typeof chosen === "object") return null;
-  const byHand = MODELS.find((m) => m.id === chosen);
-  if (byHand) return byHand;
-  for (const name of names) {
-    const model = MODELS.find((m) => new RegExp(m.match!, "i").test(name));
-    if (model) return model;
-  }
-  return null;
-}
-
-/** What somebody chose for a server: the id of a drawing, or a server nobody has drawn yet. */
-export type ModelPick = string | PlainPick;
-
-/** A server that is not in the collection, as its owner describes it. */
-export interface PlainPick {
-  /** What it is: "PowerEdge T440". Can be empty. */
-  name: string;
-  /** Height in rack units. A tower lies on its side in a rack, and takes 5. */
-  units: number;
+  const id = recognise(names, chosen)?.id;
+  return MODELS.find((m) => m.id === id) ?? null;
 }
 
 /** What a server is made of, as far as its sensors tell. */

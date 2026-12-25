@@ -70,7 +70,18 @@ def test_a_venv_upgrades_with_its_own_pip_and_restarts(monkeypatch):
     monkeypatch.setattr(ui, "_pip_available", lambda: True)
     plan = plan_for("pip", NEWER, can_restart=True, platform="linux", flavor=_flavor("venv"))
     assert plan.automatic and plan.mechanism == "pip" and plan.restart == "automatic"
-    assert plan.argv == (sys.executable, "-m", "pip", "install", "--upgrade", f"ipmideck=={NEWER}")
+    assert plan.argv == (
+        sys.executable, "-P", "-m", "pip", "install", "--upgrade", f"ipmideck=={NEWER}"
+    )
+
+
+def test_a_program_in_the_current_folder_is_not_run(monkeypatch):
+    """Windows finds one there before PATH, and answers with a relative path."""
+    monkeypatch.setattr(ui.shutil, "which", lambda name: f".\\{name}.EXE")
+    monkeypatch.setattr(ui, "_pip_available", lambda: False)
+    for kind in ("uv", "pipx"):
+        plan = plan_for("pip", NEWER, platform="win32", can_exit=True, flavor=_flavor(kind))
+        assert (plan.automatic, plan.argv) == (False, ())
 
 
 def test_a_user_install_stays_a_user_install(monkeypatch):
@@ -81,9 +92,10 @@ def test_a_user_install_stays_a_user_install(monkeypatch):
 
 
 def test_a_uv_tool_goes_through_uv(monkeypatch):
-    monkeypatch.setattr(ui.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    uv = os.path.abspath("/usr/bin/uv")
+    monkeypatch.setattr(ui.shutil, "which", lambda name: uv if name == "uv" else None)
     plan = plan_for("pip", NEWER, platform="linux", flavor=_flavor("uv"))
-    assert plan.argv == ("/usr/bin/uv", "tool", "install", "--force", f"ipmideck=={NEWER}")
+    assert plan.argv == (uv, "tool", "install", "--force", f"ipmideck=={NEWER}")
 
 
 def test_a_uv_tool_without_uv_on_path_gets_the_command(monkeypatch):
@@ -94,10 +106,11 @@ def test_a_uv_tool_without_uv_on_path_gets_the_command(monkeypatch):
 
 def test_pipx_without_pip_goes_through_pipx(monkeypatch):
     monkeypatch.setattr(ui, "_pip_available", lambda: False)
-    monkeypatch.setattr(ui.shutil, "which", lambda name: "/usr/bin/pipx" if name == "pipx" else None)
+    pipx = os.path.abspath("/usr/bin/pipx")
+    monkeypatch.setattr(ui.shutil, "which", lambda name: pipx if name == "pipx" else None)
     plan = plan_for("pip", NEWER, platform="linux", flavor=_flavor("pipx"))
     assert plan.mechanism == "pipx"
-    assert plan.argv == ("/usr/bin/pipx", "install", "--force", f"ipmideck=={NEWER}")
+    assert plan.argv == (pipx, "install", "--force", f"ipmideck=={NEWER}")
 
 
 def test_no_pip_and_no_tool_gets_the_command(monkeypatch):

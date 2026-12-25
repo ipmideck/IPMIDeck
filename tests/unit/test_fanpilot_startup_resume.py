@@ -83,7 +83,7 @@ class _FakeDB:
         return list(self._intent_rows)
 
     async def fetchone(self, sql, params=()):
-        return None
+        return next((r for r in self._intent_rows if r["id"] == params[0]), None)
 
     async def execute(self, sql, params=()):
         self.executed.append((sql, params))
@@ -98,7 +98,7 @@ class _FakeWS:
     def __init__(self) -> None:
         self.alerts: list[dict] = []
 
-    async def broadcast_alert(self, server_id, severity, sensor, message, value):
+    async def broadcast_alert(self, server_id, severity, sensor, message, value, **_words):
         self.alerts.append({"server_id": server_id, "severity": severity, "value": value})
 
 

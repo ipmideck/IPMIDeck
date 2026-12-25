@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel
 
 from backend.core.auth import require_auth
 from backend.core.i18n import get_lang, t
@@ -40,13 +42,17 @@ class LoginRequest(BaseModel):
     password: str
 
 
+# Stored without the spaces around it: the session made for it must name the same user.
+NewUsername = Annotated[str, AfterValidator(str.strip)]
+
+
 class SetupRequest(BaseModel):
-    username: str
+    username: NewUsername
     password: str
 
 
 class ConfigureRequest(BaseModel):
-    username: str
+    username: NewUsername
     password: str
     # SEC-05 (F6/F10): required whenever an account already exists — including on an
     # auth-DISABLED instance, which is the F10 window. Optional only at genuine first
@@ -153,22 +159,28 @@ async def login(body: LoginRequest, request: Request, response: Response, lang: 
             content={"success": False, "error": t("too_many_attempts", lang)},
         )
 
-    if not await auth.verify_password(body.username, body.password):
-        await auth.record_failure(body.username)
+    # Typed with the same spaces as at setup, it is the same name. An account made before names
+    # were stored without them keeps its own, so the name as typed comes first.
+    username = body.username
+    if not await auth.db.fetchone("SELECT 1 FROM users WHERE username = ?", (username,)):
+        username = username.strip()
+
+    if not await auth.verify_password(username, body.password):
+        await auth.record_failure(username)
         # A failure that crosses the threshold must not be announced as the trigger:
         # the generic lockout text is identical to the one a later attempt receives.
         error = (
             t("too_many_attempts", lang)
-            if await auth.check_lockout(body.username)
+            if await auth.check_lockout(username)
             else t("invalid_credentials", lang)
         )
         return JSONResponse(status_code=401, content={"success": False, "error": error})
 
     # Success: clear any prior failure counter, issue session.
-    await auth.reset_failures(body.username)
-    token = await auth.create_session_token_async(body.username)
+    await auth.reset_failures(username)
+    token = await auth.create_session_token_async(username)
     _set_session_cookie(response, request, token, auth.session_expiry_seconds)
-    return {"success": True, "username": body.username}
+    return {"success": True, "username": username}
 
 
 @router.post("/logout", dependencies=[Depends(require_auth)])
@@ -197,7 +209,7 @@ async def setup(body: SetupRequest, request: Request, response: Response, lang: 
     try:
         await auth.create_user(body.username, body.password)
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": t(str(e), lang)}
     await auth.set_auth_enabled(True)
     token = await auth.create_session_token_async(body.username)
     _set_session_cookie(response, request, token, auth.session_expiry_seconds)
@@ -257,7 +269,7 @@ async def configure_auth(
     try:
         await auth.replace_user(body.username, body.password)
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": t(str(e), lang)}
     await auth.set_auth_enabled(True)
     token = await auth.create_session_token_async(body.username)
     _set_session_cookie(response, request, token, auth.session_expiry_seconds)

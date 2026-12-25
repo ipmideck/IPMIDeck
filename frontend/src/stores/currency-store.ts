@@ -32,7 +32,7 @@ export const useCurrencyStore = create<CurrencyStore>((set, getState) => ({
       put("/api/system/app-config/currency", { value: derived }).catch(() => { /* ignore */ });
       set({ currency: derived, hydrated: true });
     } catch {
-      set({ hydrated: true }); // mark hydrated so we don't retry on every render
+      /* asked again at the next login or reload */
     }
   },
   setCurrency: async (c: CurrencyCode) => {

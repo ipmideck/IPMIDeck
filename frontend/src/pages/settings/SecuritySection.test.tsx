@@ -78,7 +78,7 @@ function usernameInput(): HTMLElement {
 
 /** The NEW-password input, identified by its label i18n key. */
 function newPasswordInput(): HTMLElement {
-  return screen.getByLabelText(/settings\.secPasswordPlaceholder|new password/i);
+  return screen.getByLabelText(/^(settings\.secPasswordPlaceholder|new password)$/i);
 }
 
 /** The confirm-new-password input, identified by its label i18n key. */

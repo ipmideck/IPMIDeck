@@ -15,7 +15,8 @@
     "refresh": "새로 고침",
     "reset": "재설정",
     "done": "완료",
-    "retry": "다시 시도"
+    "retry": "다시 시도",
+    "about": "{{name}} 정보"
   },
   "language": {
     "label": "언어"
@@ -38,6 +39,7 @@
   "header": {
     "logout": "로그아웃",
     "logoutAria": "로그아웃",
+    "logoutFailed": "로그아웃하지 못했습니다. IPMIDeck이 응답하지 않습니다. 다시 연결되면 재시도하세요.",
     "switchServer": "서버 전환",
     "backendDisconnected": "백엔드 연결 끊김",
     "live": "실시간",
@@ -47,9 +49,9 @@
   "sidebar": {
     "platform": "플랫폼",
     "system": "시스템",
-    "noServer": "서버 없음",
     "noServersConfigured": "구성된 서버가 없습니다",
-    "manageServers": "서버 관리"
+    "manageServers": "서버 관리",
+    "moreServers_other": "다른 서버 {{count}}대"
   },
   "banner": {
     "demoText": "데모 모드로 실행 중 — 실제 하드웨어가 연결되지 않았습니다",
@@ -69,20 +71,20 @@
   "ipmitoolInstall": {
     "title": "ipmitool 설치",
     "detected": "사용 중인 시스템: {{os}}",
-    "whatRuns": "IPMIDeck가 실행할 명령:",
+    "whatRuns": "IPMIDeck이 실행할 명령:",
     "installNow": "지금 설치",
     "installing": "설치 중…",
     "retry": "다시 시도",
     "success": "완료되었습니다! ipmitool이 설치되었습니다.",
     "failed": "제대로 되지 않았습니다.",
     "output": "로그 보기",
-    "runYourself": "IPMIDeck가 실행 중인 컴퓨터에서 다음을 실행하세요:",
+    "runYourself": "IPMIDeck이 실행 중인 컴퓨터에서 다음을 실행하세요:",
     "reason": {
-      "disabled": "여기에서 설치하는 기능이 꺼져 있습니다. config.yaml에서 ipmi.auto_install_ipmitool: true로 설정하고 IPMIDeck를 다시 시작하세요.",
+      "disabled": "여기에서 설치하는 기능이 꺼져 있습니다. config.yaml에서 ipmi.auto_install_ipmitool: true로 설정하고 IPMIDeck을 다시 시작하세요.",
       "no_privileges": "설치하려면 IPMIDeck에 관리자 권한이 필요합니다.",
       "brew_missing": "Homebrew가 아직 설치되어 있지 않습니다. 먼저 brew.sh에서 설치하세요.",
       "docker": "공식 이미지에는 이미 ipmitool이 포함되어 있습니다. 이미지를 다시 받거나 직접 만든 이미지에 ipmitool을 추가하세요.",
-      "unsupported": "IPMIDeck가 이 시스템의 패키지 관리자를 인식하지 못합니다. ipmitool을 직접 설치한 뒤 다시 확인하세요.",
+      "unsupported": "IPMIDeck이 이 시스템의 패키지 관리자를 인식하지 못합니다. ipmitool을 직접 설치한 뒤 다시 확인하세요.",
       "needs_login": "먼저 로그인을 켜세요(설정 → 보안).",
       "demo": "데모 모드에서는 사용할 수 없습니다.",
       "busy": "설치가 이미 진행 중입니다.",
@@ -90,14 +92,14 @@
       "not_found": "설치가 끝났지만 ipmitool을 여전히 찾을 수 없습니다.",
       "failed": "패키지 관리자에서 오류가 났습니다.",
       "download": "Dell에서 파일을 다운로드하지 못했습니다. 인터넷 연결을 확인하세요.",
-      "checksum": "다운로드한 파일이 Dell의 파일과 일치하지 않아 IPMIDeck가 사용하지 않았습니다.",
+      "checksum": "다운로드한 파일이 Dell의 파일과 일치하지 않아 IPMIDeck이 사용하지 않았습니다.",
       "extract": "Dell 패키지의 압축을 풀지 못했습니다.",
       "windows_timeout": "Dell 패키지의 압축을 푸는 데 너무 오래 걸렸습니다. 잠시 후 다시 시도하세요.",
       "windows_failed": "Dell 패키지에서 ipmitool을 준비하지 못했습니다. 이유는 '로그 보기'에서 확인하세요.",
       "windows_not_found": "Dell 패키지의 압축은 풀었지만 ipmitool.exe가 들어 있지 않았습니다."
     },
     "windows": {
-      "summary": "IPMIDeck가 Dell에서 {{name}} {{version}}({{size}} MB)을 다운로드하고 그 안의 ipmitool을 꺼냅니다.",
+      "summary": "IPMIDeck이 Dell에서 {{name}} {{version}}({{size}} MB)을 다운로드하고 그 안의 ipmitool을 꺼냅니다.",
       "confirm": "Windows에는 아무것도 설치되지 않으며 관리자 권한도 필요 없습니다. ipmitool은 IPMIDeck 데이터 폴더에 들어갑니다.",
       "step1": "ipmitool.exe를 옆에 있는 DLL 파일과 함께 '자세히'의 첫 번째 폴더나 PATH에 있는 폴더로 복사하세요.",
       "step2": "여기로 돌아와 다시 확인을 누르세요.",
@@ -105,7 +107,7 @@
       "details": "자세히",
       "source": "다운로드 주소",
       "checksum": "SHA-256 확인",
-      "searched": "IPMIDeck가 찾는 위치",
+      "searched": "IPMIDeck이 찾는 위치",
       "page": "Dell 페이지 열기"
     }
   },
@@ -199,6 +201,7 @@
       "applied_unverified": "전송됨, 팬 속도로 확인되지 않음",
       "rejected": "BMC가 거부함",
       "failsafe_rejected": "BMC가 안전 모드를 거부함",
+      "failsafe_not_applied": "안전 모드가 아직 적용되지 않음: BMC가 응답하지 않습니다",
       "failsafe_auto": "안전 모드: 팬 제어를 BMC로 되돌림",
       "failsafe_fixed": "안전 모드: 팬을 {{speed}}%로 고정"
     }
@@ -467,7 +470,7 @@
       "autoRecoverHint": "FanPilot 활성 중 서버가 오프라인이 되면 BMC 자동 팬 모드로 복구합니다.",
       "saveFailed": "FanPilot 설정을 저장할 수 없습니다",
       "resumeThresholdLabel": "재개 임계값(시간)",
-      "resumeThresholdHint": "이 시간 안에 IPMIDeck이 다시 시작되면 FanPilot이 중단된 지점부터 이어서 작동합니다. 그보다 길면 아래의 안전 동작이 적용됩니다.",
+      "resumeThresholdHint": "이 시간 안에 IPMIDeck이 다시 시작되면 FanPilot이 중단된 지점부터 이어서 작동합니다. 그보다 길면 아래의 페일세이프 동작이 적용됩니다.",
       "resumeThresholdSaved": "재개 임계값이 저장됨",
       "failsafeLabel": "페일세이프 동작",
       "failsafeHint": "서버가 오프라인이 되거나 센서가 오래되었을 때 FanPilot이 수행하는 동작입니다.",
@@ -478,12 +481,43 @@
     },
     "alerting": {
       "enableNotifications": "브라우저 알림 사용",
-      "enableNotificationsHint": "이 탭이 백그라운드일 때 알립니다. 브라우저 권한이 필요합니다.",
+      "enableNotificationsHint": "이 탭이 백그라운드에 있을 때.",
       "permissionGranted": "브라우저 권한: 허용됨",
       "permissionDenied": "브라우저 권한: 거부됨. 브라우저 설정에서 조정하세요.",
       "permissionPending": "브라우저 권한: 아직 요청하지 않음",
-      "permissionUnsupported": "브라우저가 알림을 지원하지 않습니다",
-      "severityFilter": "중요 및 경고 이벤트만 토스트/알림으로 표시됩니다. 정보 이벤트는 이벤트 로그에 남습니다."
+      "permissionUnsupported": "브라우저가 알림을 지원하지 않습니다"
+    },
+    "telegram": {
+      "description": "문제나 경고를 Telegram으로 알려 줍니다.",
+      "token": "봇 토큰",
+      "tokenHint": "<a>@BotFather</a>에게 /newbot을 보내고 토큰을 여기에 붙여넣으세요.",
+      "chat": "채팅",
+      "chatHint": "<a>@{{bot}}</a>에게 메시지를 보낸 다음 버튼을 누르세요.",
+      "findChat": "내 채팅 찾기",
+      "whichChat": "내 채팅을 선택하세요",
+      "chatNumber": "또는 채팅 번호",
+      "enabled": "알림 보내기",
+      "destination": "@{{bot}}이(가) {{chat}}에게 보냄",
+      "test": "테스트 메시지 보내기",
+      "testSent": "보냈습니다. Telegram을 확인하세요",
+      "changeChat": "채팅 변경",
+      "changeToken": "토큰 변경",
+      "remove": "제거",
+      "removeConfirm": "토큰, 채팅, 이 설정을 삭제합니다. 봇은 Telegram에 남습니다.",
+      "what": "알려 줄 내용",
+      "warnings": "심각한 문제뿐 아니라 경고도",
+      "servers": "대상 서버",
+      "allServers": "모든 서버",
+      "lastFailed": "마지막 메시지를 보내지 못했습니다. {{reason}}",
+      "requestFailed": "IPMIDeck이 응답하지 않았습니다. 다시 시도하세요.",
+      "kinds": {
+        "temperature": "너무 높은 온도",
+        "sensors": "팬, 전압, 소비 전력이 한계를 벗어남",
+        "connection": "서버가 응답하지 않음",
+        "fans": "FanPilot이 한계에 도달했거나 중지됨",
+        "events": "이벤트 로그의 새 항목",
+        "power": "예상치 못한 전원 켜짐·꺼짐"
+      }
     },
     "energy": {
       "title": "에너지 카운터",
@@ -563,7 +597,7 @@
       "securityDescription": "IPMIDeck에서 로그인을 요구할지 설정합니다.",
       "securityOn": "사용",
       "securityOff": "사용 안 함",
-      "notificationsDescription": "심각 및 경고 이벤트에 대한 브라우저 알림을 받습니다.",
+      "notificationsDescription": "심각한 이벤트와 경고를 이 브라우저와 Telegram에서 받습니다.",
       "energyDescription": "표시 통화를 설정하고 에너지 카운터를 재설정합니다.",
       "energyCurrencyHint": "대시보드에서 전기 요금을 표시하는 데 사용됩니다.",
       "appearanceDescription": "테마, 인터페이스 언어, 날짜 및 시간 형식을 선택합니다.",
@@ -581,7 +615,7 @@
   },
   "setup": {
     "welcomeTitle": "IPMIDeck에 오신 것을 환영합니다",
-    "welcomeBody": "IPMIDeck를 사용하면 하나의 멋진 대시보드에서 IPMI를 통해 서버를 모니터링하고 관리할 수 있습니다. 몇 가지 빠른 단계로 설정해 보겠습니다.",
+    "welcomeBody": "IPMIDeck을 사용하면 하나의 멋진 대시보드에서 IPMI를 통해 서버를 모니터링하고 관리할 수 있습니다. 몇 가지 빠른 단계로 설정해 보겠습니다.",
     "getStarted": "시작하기",
     "steps": {
       "welcome": "환영합니다",
@@ -591,11 +625,11 @@
     },
     "auth": {
       "title": "로그인을 요구하시겠습니까?",
-      "subtitle": "IPMIDeck를 사용자 이름과 비밀번호로 보호할지, 아니면 네트워크의 누구에게나 열어 둘지 선택하세요. 나중에 설정에서 변경할 수 있습니다.",
+      "subtitle": "IPMIDeck을 사용자 이름과 비밀번호로 보호할지, 아니면 네트워크의 누구에게나 열어 둘지 선택하세요. 나중에 설정에서 변경할 수 있습니다.",
       "yesTitle": "예 — 로그인 요구",
       "yesDescription": "사용자 이름과 비밀번호로 대시보드를 보호합니다.",
       "noTitle": "아니요 — 개방 액세스",
-      "noDescription": "LAN의 누구나 로그인 없이 IPMIDeck를 사용할 수 있습니다.",
+      "noDescription": "LAN의 누구나 로그인 없이 IPMIDeck을 사용할 수 있습니다.",
       "yourCredentials": "사용자 자격 증명",
       "usernamePlaceholder": "사용자 이름",
       "passwordPlaceholder": "비밀번호",
@@ -627,7 +661,7 @@
     },
     "done": {
       "title": "모두 완료되었습니다!",
-      "body": "IPMIDeck가 준비되었습니다. 서버가 추가되었으며 곧 센서 데이터 폴링을 시작합니다.",
+      "body": "IPMIDeck이 준비되었습니다. 서버가 추가되었으며 곧 센서 데이터 폴링을 시작합니다.",
       "goToDashboard": "대시보드로 이동"
     }
   },
@@ -769,16 +803,9 @@
     "title": "FanPilot",
     "profiles": "프로필",
     "createProfile": "프로필 생성",
-    "backendDisconnected": "백엔드 연결 끊김",
-    "profileNamePlaceholder": "프로필 이름...",
-    "create": "생성",
-    "cancel": "취소",
     "active": "활성",
-    "noProfilesHint": "프로필을 찾을 수 없습니다. 백엔드가 아직 로드 중일 수 있습니다.",
     "editorHint": "클릭하여 점을 추가하고 드래그하여 이동합니다. 제거하려면 차트 아래의 ×를 누르거나 마우스 오른쪽 버튼을 클릭하세요.",
-    "moreCount_other": "+ {{count}}개 더",
     "collapse": "접기",
-    "profileSettings": "프로필 설정",
     "sourceSensors": "소스 센서",
     "sourceSensorsHint": "센서를 1~{{max}}개 선택하세요. 안전 임계값은 항상 가장 뜨거운 센서를 감시합니다.",
     "sensorMode": "측정값 결합 방식",
@@ -801,9 +828,6 @@
     "loadingProfilesDescription": "서버에서 팬 프로필을 가져오는 중.",
     "noProfilesTitle": "아직 팬 프로필이 없습니다",
     "noProfilesDescription": "프로필을 생성하여 이 서버의 사용자 지정 팬 곡선을 정의하세요.",
-    "createProfileCta": "프로필 생성",
-    "selectProfileTitle": "프로필 선택",
-    "selectProfileDescription": "왼쪽 패널에서 프로필을 선택하여 팬 곡선을 보고 편집하세요.",
     "noServerTitle": "선택된 서버가 없습니다",
     "noServerDescription": "팬 프로필과 곡선을 관리하려면 사이드바에서 서버를 선택하세요.",
     "fanMode": "팬 모드",
@@ -836,8 +860,8 @@
     "groupSetting": "{{name}} 제어 방식",
     "groupSpeed": "{{name}} 속도",
     "fixedSpeed": "고정 속도",
-    "groupsSafety": "온도가 한도를 넘으면 모든 그룹이 100%로 작동합니다.",
-    "groupsHot": "온도가 한도를 넘었습니다. 모든 팬이 100%로 작동 중입니다.",
+    "groupsSafety": "온도가 한계를 넘으면 모든 그룹이 100%로 작동합니다.",
+    "groupsHot": "온도가 한계를 넘었습니다. 모든 팬이 100%로 작동 중입니다.",
     "otherFans": "다음 팬은 가장 빠른 그룹을 따릅니다: {{names}}",
     "groupsApplied": "팬 그룹이 적용되었습니다",
     "groupsNotApplied": "변경 사항이 아직 적용되지 않음",
@@ -848,7 +872,7 @@
       "no_answer": "감지가 중지되었습니다. 서버가 제때 응답하지 않았습니다. 다시 시도하세요.",
       "refused": "서버가 명령을 거부하여 팬을 그룹으로 나눌 수 없습니다.",
       "not_separable": "이 서버에서는 모든 팬이 함께만 움직이므로 그룹으로 나눌 수 없습니다.",
-      "not_restored": "팬이 아직 고정 속도일 수 있습니다. BMC 자동을(를) 선택하여 서버에 제어를 돌려주세요.",
+      "not_restored": "팬이 아직 고정 속도일 수 있습니다. BMC 자동을 선택하여 서버에 제어를 돌려주세요.",
       "one_fan": "감지를 시작하지 않았습니다. 서버가 팬을 하나만 보고하므로 구분할 것이 없습니다."
     },
     "applying": "적용 중…",
@@ -891,7 +915,13 @@
     "detectingTest": "명령 {{number}} 시험 중: 빨라지는 팬이 이 명령의 팬입니다.",
     "detectingEnd": "완료: 팬 제어를 서버에 돌려주는 중입니다.",
     "oneFan": "이 서버는 팬을 하나만 보고하므로 구분할 것이 없습니다. 모든 명령이 장착된 팬 전체를 움직입니다.",
-    "follows": "{{names}} 기준 · 히스테리시스 {{hysteresis}} °C · 한계 {{limit}} °C"
+    "follows": "{{names}} 기준 · 히스테리시스 {{hysteresis}} °C · 한계 {{limit}} °C",
+    "newProfile": "새 프로필",
+    "profileName": "이름",
+    "startFrom": "시작할 곡선",
+    "nowGives": "지금 {{temp}} °C에서는 팬이 {{speed}}%로 돕니다.",
+    "editCurve": "{{name}} 곡선 편집",
+    "viewCurve": "곡선: {{name}}"
   },
   "shortcuts": {
     "title": "키보드 단축키",
@@ -925,7 +955,19 @@
   "alert": {
     "criticalTitle": "IPMIDeck — 중요 이벤트",
     "warningTitle": "IPMIDeck — 경고",
-    "fanpilotRecovered": "FanPilot이 {{name}}에서 BMC-auto를 복구했습니다 (서버 오프라인)"
+    "fanpilotRecovered": "FanPilot이 {{name}}에서 BMC-auto를 복구했습니다 (서버 오프라인)",
+    "text": {
+      "too_hot": "{{value}} °C, 한계는 {{limit}} °C입니다",
+      "curve_empty": "\"{{profile}}\" 곡선에 점이 없습니다. 수정할 때까지 팬은 100%로 돕니다.",
+      "curve_unreadable": "\"{{profile}}\" 곡선을 읽을 수 없습니다. 수정할 때까지 팬은 100%로 돕니다.",
+      "write_rejected": "서버가 팬 명령을 거부했습니다. 안전 모드가 켜져 있습니다.",
+      "source_missing": "이 온도가 더 이상 없습니다. 안전 모드가 켜져 있습니다.",
+      "sensor_garbage": "불가능한 값입니다({{value}} °C). 안전 모드가 켜져 있습니다.",
+      "fan_groups_unusable": "팬 그룹이 더 이상 이 서버와 맞지 않습니다. 안전 모드가 켜져 있습니다.",
+      "fans_not_returned": "감지 후 팬을 서버에 돌려주지 못했습니다. 팬 모드를 다시 설정하세요.",
+      "resume_rejected": "IPMIDeck이 다시 시작할 때 서버가 고정 팬 속도를 거부했습니다.",
+      "monitoring_only": "이 서버에서는 IPMIDeck이 팬을 읽을 수만 있습니다. 제조사가 잘못되었다면 설정에서 바꾸세요."
+    }
   },
   "vendors": {
     "dell": "Dell",
@@ -1020,21 +1062,39 @@
     "power": "전원",
     "exhaust": "배기",
     "selectAll": "모두 선택",
-    "selectNone": "선택 해제",
     "backToAuto": "자동으로 되돌리기",
     "noFanControl": "IPMIDeck은 이 서버의 팬을 조절할 수 없습니다.",
     "oneSpeed": "이 서버는 모든 팬에 같은 속도를 적용합니다.",
-    "pickFans": "조절할 팬을 여기 또는 그림에서 선택하세요.",
+    "pickFans": "여기 또는 그림에서 팬을 하나 이상 클릭하세요. 함께 선택한 팬이 하나의 그룹이 됩니다.",
     "allFans": "모든 팬",
     "otherFans": "다른 팬",
     "otherFansHint": "서버의 자동 제어는 모든 팬에 함께 적용될 때만 작동합니다. 이 팬들의 동작을 선택하세요.",
-    "pickProcessor": "그림에서 프로세서를 클릭하면 이 팬들이 그 온도를 따릅니다.",
+    "pickProcessor": "그림에서 프로세서, 흡기 또는 배기를 클릭하면 이 팬들이 그 온도를 따릅니다.",
+    "recogniseFirst": "이 팬들만 움직이려면 먼저 앱이 팬을 감지해야 합니다. 1~2분 정도 걸리며 한 번만 하면 됩니다. 팬 속도가 바뀌는 소리가 들립니다.",
+    "setTogether": "모두 함께 조절",
+    "createGroup": "그룹 만들기",
+    "speed": "속도",
+    "followTemperature": "온도 따르기",
+    "profile": "프로필",
+    "limits": "히스테리시스 {{hysteresis}} °C · 한계 {{limit}} °C",
+    "editGroup": "{{name}} 편집",
+    "saveChanges": "변경 사항 저장",
+    "newInstead": "새 그룹으로 만들기",
+    "nameTaken": "같은 이름의 그룹이 이미 있습니다.",
+    "pickSome": "팬을 하나 이상 선택하세요.",
+    "groupsGone": "팬이 없어 삭제됨: {{names}}",
+    "comeBack": "함께 다시 켜짐: {{names}}",
+    "deleteGroup": "그룹 삭제",
+    "deleteGroupConfirm": "{{name}} 그룹을 삭제할까요? 팬은 {{others}}(으)로 이동합니다.",
+    "autoConfirm": "서버가 다시 스스로 팬을 제어합니다.",
+    "autoKeeps": "그룹은 저장된 상태로 남아 있어 여기에서 다시 켤 수 있습니다.",
+    "savedGroups": "저장된 그룹, 사용 안 함",
+    "turnOn": "다시 켜기",
+    "showPicture": "그림 보기",
+    "recogniseHow": "모든 팬을 30%로 유지하면서 하나씩 50%로 올려 어떤 명령이 어떤 팬을 움직이는지 알아냅니다. 끝나면 팬은 이전 동작으로 돌아갑니다.",
     "pickFansFor": "이제 {{name}}을(를) 따를 팬을 선택하세요.",
     "drawing": "서버 모델",
-    "drawingAuto": "자동",
-    "drawingRead": "자동(서버에서 읽음)",
     "drawingOther": "목록에 없는 다른 서버",
-    "serverType": "형태",
     "tower": "타워",
     "modelName": "모델 이름",
     "drawingNotSaved": "서버 모델을 저장하지 못했습니다.",
@@ -1065,6 +1125,19 @@
       "serial": "직렬 포트",
       "video": "비디오 포트",
       "mainboard": "시스템 보드"
+    },
+    "pick": {
+      "title": "어떤 서버인가요?",
+      "hint": "앞면이 같은 것을 고르세요. 안쪽이 보이도록 베젤은 떼어 두었습니다.",
+      "search": "모델 검색",
+      "all": "전체",
+      "auto": "자동으로 인식",
+      "autoHint": "이름은 서버가 응답하면 가져옵니다.",
+      "recognised": "자동으로 인식됨",
+      "other": "목록에 없나요? 높이를 고르세요",
+      "none": "이 이름의 모델이 없습니다.",
+      "choose": "모델 선택",
+      "change": "변경"
     }
   }
 }

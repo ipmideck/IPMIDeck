@@ -25,7 +25,8 @@ that is the user-facing install doc; this file is the operator-facing release ru
    - **guard** — asserts the pushed tag (stripped of its `v`) equals `_VERSION_FALLBACK` (`2.0.0`),
      so a tag/literal drift fails the release *before* anything is published;
    - **tests** — the reusable test gate (`gate.yml`);
-   - **pypi** — builds the wheel + sdist and publishes to PyPI via OIDC Trusted Publishing
+   - **pypi-build** — builds and checks the wheel + sdist, with no right to publish;
+   - **pypi** — publishes those files to PyPI via OIDC Trusted Publishing
      (`pypa/gh-action-pypi-publish`, `id-token: write`, no secret);
    - **dockerhub-preflight** + **dockerhub** — multi-arch (amd64 + arm64) build and push to
      `devluigi06/ipmideck`, then syncs this repo's `README.md` as the Docker Hub repo description.

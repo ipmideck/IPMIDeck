@@ -17,6 +17,7 @@ import { SlidersHorizontal, Fan, LayoutGrid, LineChart as LineChartIcon } from "
 import { CHART_TYPE_LABEL, CHART_TYPE_META, sensorNamesForChart, type ChartType } from "@/modules/sensors/sensorUtils";
 import { SensorFilterMenu } from "@/modules/sensors/SensorFilterMenu";
 import { useSensorSeries } from "@/modules/sensors/useSensorSeries";
+import { formatNumber } from "@/lib/number";
 import { cn, HEADER_ICON_BUTTON } from "@/lib/utils";
 import { useDateTimeFormat } from "@/stores/display-prefs-store";
 
@@ -309,6 +310,7 @@ export function SensorChart({
                     ? formatTime(t as string | number, { seconds: true, clock24: true })
                     : formatDateTime(t as string | number, { seconds: false, clock24: true })
                 }
+                formatter={(value) => (typeof value === "number" ? formatNumber(value) : String(value ?? "—"))}
               />
               {visibleSensors.map((sensor) => (
                 <Line

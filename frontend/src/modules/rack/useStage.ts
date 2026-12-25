@@ -47,14 +47,17 @@ export function useBeside(full: FullScreen | undefined): boolean {
 }
 
 /** Keeps a scene showing the given servers, with the given one open. Null while they are not known yet. */
-export function useStage({ units, openId, onOpen, onPickPart, room }: {
+export function useStage({ units, openId, onOpen, onPickPart, onEscape, room }: {
   units: StageUnit[] | null;
   openId: string | null;
   onOpen: (id: string | null) => void;
   onPickPart?: (id: string | null) => void;
+  /** Escape goes back to the rack, unless this says that it had something to close first. */
+  onEscape?: () => boolean;
   room: Room;
 }): StageView {
   const wide = useMediaQuery("(min-width: 640px)");
+  const calm = useMediaQuery("(prefers-reduced-motion: reduce)");
   const holder = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const rows = useRef<HTMLUListElement>(null);
@@ -67,8 +70,8 @@ export function useStage({ units, openId, onOpen, onPickPart, room }: {
   const [pickedPart, setPickedPart] = useState<string | null>(null);
 
   // The scene lives as long as the page; what it calls is always the latest.
-  const handlers = useRef({ onOpen, onPickPart });
-  handlers.current = { onOpen, onPickPart };
+  const handlers = useRef({ onOpen, onPickPart, onEscape });
+  handlers.current = { onOpen, onPickPart, onEscape };
   useEffect(() => {
     let scene: Stage;
     try {
@@ -158,7 +161,7 @@ export function useStage({ units, openId, onOpen, onPickPart, room }: {
     if (openId) {
       heading.current?.focus({ preventScroll: true });
       // Chosen from the list under the picture: the picture may be out of sight.
-      holder.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+      holder.current?.scrollIntoView?.({ block: "nearest", behavior: calm ? "auto" : "smooth" });
     }
     else rows.current?.querySelector<HTMLElement>(`[data-unit="${before}"]`)?.focus({ preventScroll: true });
   }, [openId]);
@@ -167,7 +170,7 @@ export function useStage({ units, openId, onOpen, onPickPart, room }: {
     const back = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if (e.key === "Escape" && !e.defaultPrevented && !target.closest("[role=dialog], input, select")) {
-        handlers.current.onOpen(null);
+        if (!handlers.current.onEscape?.()) handlers.current.onOpen(null);
       }
     };
     document.addEventListener("keydown", back);

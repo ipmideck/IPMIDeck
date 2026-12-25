@@ -29,6 +29,7 @@ import { AnchoredMenu } from "@/components/common/AnchoredMenu";
 import { ServerDot } from "@/components/common/ServerDot";
 import { Header } from "@/components/layout/Header";
 import { useFullScreen } from "@/hooks/useFullScreen";
+import { formatNumber } from "@/lib/number";
 import { switchServer } from "@/lib/switchServer";
 import { cn } from "@/lib/utils";
 import { groupSpeedsText } from "@/modules/fanpilot/fanGroups";
@@ -248,7 +249,7 @@ function ServerCard({ summary, totalWatts, showSupplies, selected, onToggle }: {
           {hottest ? (
             <>
                   <span className={figureBesideBar} title={hottest.name}>
-                    {hottest.value.toFixed(1)} {unitLabel(hottest.unit)}
+                    {formatNumber(hottest.value, 1)} {unitLabel(hottest.unit)}
                   </span>
                   {/* Degrees on a 0-100 scale; the colour is the BMC's own judgement. */}
                   <Meter percent={hottest.value} status={hottest.status} />
@@ -259,7 +260,7 @@ function ServerCard({ summary, totalWatts, showSupplies, selected, onToggle }: {
           {intake ? (
             <>
               <span className={figureBesideBar} title={intake.name}>
-                {intake.value.toFixed(1)} {unitLabel(intake.unit)}
+                {formatNumber(intake.value, 1)} {unitLabel(intake.unit)}
               </span>
               <Meter percent={intake.value} status={intake.status} />
             </>
@@ -288,7 +289,7 @@ function ServerCard({ summary, totalWatts, showSupplies, selected, onToggle }: {
                     : t("widget.active")
                   : cooling?.mode === "manual"
                     ? `${t("fanpilot.fixedAt")} ${cooling.speedPct ?? "—"}%`
-                    : t("widget.bmcAuto")}
+                    : cooling || !server.fanpilot_enabled ? t("widget.bmcAuto") : "—"}
               </span>
             ) : none}
           </Row>
@@ -452,12 +453,13 @@ export default function ServersPage() {
             ? "fixed inset-0 z-40 flex flex-col bg-background p-2 sm:p-3"
             : "flex-1 overflow-auto px-4 pb-6 pt-5 sm:px-6",
           // On a wide screen the rack fills the page and only its panel scrolls.
-          view === "rack" && "xl:flex xl:min-h-0 xl:flex-col xl:overflow-hidden"
+          view === "rack" && "xl:flex xl:min-h-0 xl:flex-col xl:overflow-hidden xl:pb-4 xl:pt-4"
         )}
       >
         <div
           className={cn(
-            full.on ? "flex min-h-0 flex-1 flex-col" : "mx-auto w-full max-w-[1600px]",
+            full.on ? "flex min-h-0 flex-1 flex-col" : "mx-auto w-full",
+            !full.on && view !== "rack" && "max-w-[1600px]",
             view === "rack" && "xl:flex xl:min-h-0 xl:flex-1 xl:flex-col",
             !online && "opacity-50 grayscale transition-[filter,opacity]"
           )}

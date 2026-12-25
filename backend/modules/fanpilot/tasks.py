@@ -5,13 +5,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime
+from contextlib import asynccontextmanager, nullcontext
+from datetime import datetime, timedelta
+from functools import partial
 
-from backend.core.ipmi_service import is_fan_capable
+from backend.core.ipmi_service import FanWriteResult, classify_ipmi_error, is_fan_capable
+from backend.core.notifications import notifier
+from backend.core.polling import ServerPolls
 from backend.modules.fanpilot.engine import (
     CURVE_EMPTY,
     CURVE_NOT_FINITE,
     CURVE_UNREADABLE,
+    MAX_SAFETY_THRESHOLD,
     FanPilotController,
     combine_temps,
     curve_problem,
@@ -138,12 +143,18 @@ def _check_source_missing(
     return (t - last) >= stale_threshold
 
 
+# Servers whose BMC has not taken the fail-safe yet, as id -> (address, reason): every tick tries
+# again. Whatever mode is set after it takes its place.
+_failsafe_due: dict[str, tuple[str, str]] = {}
+
+
 def set_last_state(server_id: str, mode: str, speed_pct: int | None = None) -> None:
     """Update the cached mode/speed for a server.
 
     When ``mode == "auto"`` the cached speed is cleared (the BMC owns it).
     When ``speed_pct is None`` for manual/fanpilot, the previous speed is preserved.
     """
+    _failsafe_due.pop(server_id, None)
     if mode == "auto":
         _last_state[server_id] = {"mode": "auto", "speed_pct": None}
         return
@@ -164,6 +175,7 @@ def set_groups_state(server_id: str, groups: list[dict] | None = None, hot: bool
         # The groups may not be the ones of before: no memory of theirs applies.
         for tracker in (_controllers, _garbage_counts, _source_last_seen, _curve_problem_alerted):
             _drop_server(tracker, server_id)
+    _failsafe_due.pop(server_id, None)
     _last_state[server_id] = {
         "mode": "groups",
         "speed_pct": max((g["speed_pct"] for g in groups), default=None) if groups else None,
@@ -175,6 +187,60 @@ def set_groups_state(server_id: str, groups: list[dict] | None = None, hot: bool
 def get_last_state(server_id: str) -> dict:
     """Return cached state for a server, or a safe default."""
     return _last_state.get(server_id, {"mode": "auto", "speed_pct": None})
+
+
+# The loop and whoever changes the mode both write to the fans of a server: one at a time, or a
+# speed of the loop that arrives after a switch to automatic would hold the fans there for good.
+_fan_locks: dict[str, asyncio.Lock] = {}
+
+
+def fan_lock(server_id: str) -> asyncio.Lock:
+    """Held by whoever is writing to the fans of a server."""
+    return _fan_locks.setdefault(server_id, asyncio.Lock())
+
+
+# How long someone in front of a page waits for the fans of a server.
+_CLICK_SECONDS = 10.0
+
+
+async def take_fan_lock(server_id: str) -> asyncio.Lock | None:
+    """fan_lock, already held: the caller releases it. None when it does not come free in time,
+    because whoever has it is waiting for a BMC that does not answer."""
+    lock = fan_lock(server_id)
+    try:
+        async with asyncio.timeout(_CLICK_SECONDS):
+            await lock.acquire()
+    except TimeoutError:
+        return None
+    return lock
+
+
+class _Overtaken(Exception):
+    """Someone else decides about these fans now: the loop must not write to them."""
+
+
+@asynccontextmanager
+async def _while_driving(ctx, server):
+    """Hold the fans of a server the loop is about to write to.
+
+    ``server`` was read when the tick began. _Overtaken is raised when meanwhile another mode
+    or profile was chosen, the fans are being recognised, or the server was removed or changed
+    machine.
+    """
+    if server["id"] in _detections:
+        raise _Overtaken
+    async with fan_lock(server["id"]):
+        now = await ctx.db.fetchone(
+            "SELECT host, vendor, fan_desired_mode, fanpilot_enabled, fanpilot_profile_id "
+            "FROM servers WHERE id = ?",
+            (server["id"],),
+        )
+        if not now or not now["fanpilot_enabled"] or any(
+            now.get(key) != server.get(key)
+            for key in ("host", "vendor", "fan_desired_mode", "fanpilot_profile_id")
+        ):
+            raise _Overtaken
+        yield
 
 
 async def announce_state(ctx, server_id: str) -> None:
@@ -230,6 +296,14 @@ def _parse_sqlite_timestamp(ts: str | None) -> datetime | None:
         return None
 
 
+def _whole_number(raw: str | None, default: int) -> int:
+    """A setting as a whole number. Earlier versions stored 80 as "80.0"."""
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def _resolve_failsafe(mode_raw: str | None, speed_raw: str | None) -> tuple[str, int]:
     """Normalize the persisted fail-safe config into (mode, speed).
 
@@ -241,12 +315,12 @@ def _resolve_failsafe(mode_raw: str | None, speed_raw: str | None) -> tuple[str,
     mode = (mode_raw or "fixed").lower()
     if mode not in ("fixed", "bmc_auto"):
         mode = "fixed"
-    try:
-        speed = int(speed_raw if speed_raw not in (None, "") else 100)
-    except (TypeError, ValueError):
-        speed = 100
-    speed = max(0, min(100, speed))
-    return mode, speed
+    return mode, max(0, min(100, _whole_number(speed_raw, 100)))
+
+
+# Time for the fail-safe to reach a BMC. The read that may be going on comes first, and some BMCs
+# take 16 s for one.
+_FAILSAFE_SECONDS = 45.0
 
 
 async def _recover_to_bmc_auto(
@@ -257,6 +331,7 @@ async def _recover_to_bmc_auto(
     password_enc: str,
     reason: str,
     vendor: str = "dell",
+    again: bool = False,
 ) -> None:
     """Best-effort apply the fail-safe action + persist fanpilot_enabled=0 + log to command_log.
 
@@ -274,8 +349,9 @@ async def _recover_to_bmc_auto(
 
     Best-effort means: every step is wrapped in try/except. If BMC is
     unreachable (the offline case is the EXPECTED case), the IPMI call will
-    fail and we proceed to persist + log anyway so the next loop tick doesn't
-    keep re-triggering recovery.
+    fail and we proceed to persist + log anyway, so that FanPilot is off. The fans
+    are still at their last speed then: the loop calls this again at every tick,
+    silently, until the BMC takes it (_failsafe_due).
 
     Args:
         ctx: backend.modules context (has db, ipmi).
@@ -286,6 +362,7 @@ async def _recover_to_bmc_auto(
             ("offline_transition" or "sensor_stale").
         vendor: Server vendor for 04-W4-02 dispatch. Defaults to 'dell' so an
             unconfigured row keeps the Dell baseline.
+        again: The BMC did not take it before, and that has been said.
     """
     from backend.core.crypto import decrypt
     from backend.main import auth
@@ -316,31 +393,22 @@ async def _recover_to_bmc_auto(
         key = auth.get_encryption_key()
         user = decrypt(username_enc, key)
         pwd = decrypt(password_enc, key)
-        if mode == "fixed":
-            # Force manual mode and pin the configured speed (fail to full speed).
-            mode_r = await asyncio.wait_for(
-                ctx.ipmi.set_fan_mode(host, user, pwd, manual=True, vendor=vendor),
-                timeout=5.0,
-            )
-            speed_r = await asyncio.wait_for(
-                ctx.ipmi.set_fan_speed(host, user, pwd, speed, vendor=vendor),
-                timeout=5.0,
-            )
-            # The fail-safe applied only if BOTH the mode and speed writes were accepted.
-            if (mode_r is not None and not mode_r.ok) or (
-                speed_r is not None and not speed_r.ok
-            ):
-                ipmi_ok = False
-                failsafe_rejected = True
-        else:  # bmc_auto — restore BMC-auto fan mode (legacy behavior).
-            mode_r = await asyncio.wait_for(
-                ctx.ipmi.set_fan_mode(host, user, pwd, manual=False, vendor=vendor),
-                timeout=5.0,
-            )
-            if mode_r is not None and not mode_r.ok:
-                ipmi_ok = False
-                failsafe_rejected = True
-        if failsafe_rejected:
+        async with asyncio.timeout(_FAILSAFE_SECONDS):
+            # Force manual mode and pin the configured speed (fail to full speed), or restore
+            # BMC-auto fan mode (legacy behavior).
+            results = [
+                await ctx.ipmi.set_fan_mode(
+                    host, user, pwd, manual=mode == "fixed", vendor=vendor
+                )
+            ]
+            if mode == "fixed":
+                results.append(await ctx.ipmi.set_fan_speed(host, user, pwd, speed, vendor=vendor))
+        # The fail-safe applied only if ALL the writes were accepted.
+        failed = [r for r in results if r is not None and not r.ok]
+        ipmi_ok = not failed
+        # A write that got no answer is transient: the BMC did not refuse anything.
+        failsafe_rejected = any(r.kind != "transient" for r in failed)
+        if failsafe_rejected and not again:
             # The BMC accepted the connection but REJECTED the fail-safe command itself
             # (e.g. 0xd4 lockout). The loop's write_rejected path already broadcasts a
             # critical alert AFTER this call, so the operator is signalled; our job here
@@ -350,13 +418,15 @@ async def _recover_to_bmc_auto(
                 server_id, reason,
             )
     except Exception:
-        # The offline case is the EXPECTED case here — log at warning so it's
-        # visible without spamming on every retry.
+        ipmi_ok = False
+    if not ipmi_ok and again:
+        return  # already said: the next tick tries again
+    if not ipmi_ok and not failsafe_rejected:
+        # The offline case is the EXPECTED case here — log at warning so it's visible.
         logger.warning(
             "FanPilot recovery: BMC unreachable for server %s (host=%s, reason=%s)",
             server_id, host, reason,
         )
-        ipmi_ok = False
 
     # Persist fanpilot_enabled=0 + write the idempotency marker even if the BMC
     # was unreachable — the offline-transition case is exactly when the BMC
@@ -392,21 +462,23 @@ async def _recover_to_bmc_auto(
         # encoded in `result` instead: 'failsafe_fixed_<speed>' vs 'failsafe_auto'.
         #
         # PITFALL 5: when the fail-safe write ITSELF was rejected by the BMC
-        # (failsafe_rejected), do NOT record an "applied" marker — the fail-safe did
-        # not take effect. Record 'failsafe_rejected' so the audit trail is honest;
-        # the loop already raised a critical alert for the operator. (A plain offline
-        # BMC — exception path, ipmi_ok False but NOT failsafe_rejected — keeps the
-        # existing applied marker: that case is the EXPECTED unreachable-BMC flow where
-        # persisting fanpilot_enabled=0 prevents an auto-resume loop next tick.)
-        if failsafe_rejected:
-            result = "failsafe_rejected"
+        # (failsafe_rejected) or got no answer, do NOT record an "applied" marker — the
+        # fail-safe did not take effect. The one that takes effect later has its own entry.
+        if not ipmi_ok and not failsafe_rejected:
+            await _record_command_log(
+                ctx, server_id, "auto", "failsafe_not_applied",
+                error_message="No answer from the BMC: safety mode not applied yet",
+            )
         else:
-            result = f"failsafe_fixed_{speed}" if mode == "fixed" else "failsafe_auto"
-        await ctx.db.execute(
-            "INSERT INTO command_log (server_id, command_type, command_detail, result) "
-            "VALUES (?, ?, ?, ?)",
-            (server_id, "fan_mode", "auto", result),
-        )
+            if failsafe_rejected:
+                result = "failsafe_rejected"
+            else:
+                result = f"failsafe_fixed_{speed}" if mode == "fixed" else "failsafe_auto"
+            await ctx.db.execute(
+                "INSERT INTO command_log (server_id, command_type, command_detail, result) "
+                "VALUES (?, ?, ?, ?)",
+                (server_id, "fan_mode", "auto", result),
+            )
         await ctx.db.commit()
     except Exception:
         logger.exception("FanPilot recovery: DB persist failed for server %s", server_id)
@@ -414,7 +486,9 @@ async def _recover_to_bmc_auto(
 
     # Reflect what was ACTUALLY applied in the in-memory mode cache so /status is
     # accurate immediately. fixed -> manual @ speed; bmc_auto -> auto.
-    if mode == "fixed":
+    if not ipmi_ok:
+        _fail_safe_later(server_id, host, vendor, reason)
+    elif mode == "fixed":
         set_last_state(server_id, "manual", speed)
     else:
         set_last_state(server_id, "auto")
@@ -426,10 +500,162 @@ async def _recover_to_bmc_auto(
     _drop_server(_source_last_seen, server_id)
 
     logger.warning(
-        "FanPilot fail-safe applied server_id=%s reason=%s mode=%s speed=%s ipmi=%s",
-        server_id, reason, mode, speed if mode == "fixed" else "-",
-        "ok" if ipmi_ok else "skipped_bmc_unreachable",
+        "FanPilot fail-safe %s server_id=%s reason=%s mode=%s speed=%s",
+        "applied" if ipmi_ok else "NOT applied", server_id, reason, mode,
+        speed if mode == "fixed" else "-",
     )
+    applied = {"fixed": "fixed", "bmc_auto": "auto"}[mode] if ipmi_ok else "none"
+    notifier.fans_stopped(server_id, reason, applied, speed)
+
+
+def _fail_safe_later(server_id: str, host: str, vendor: str, reason: str) -> None:
+    """The BMC has not taken the fail-safe: it goes on doing what it was last told."""
+    if not is_fan_capable(vendor):
+        set_last_state(server_id, "auto")  # only monitored: there is nothing to try
+        return
+    set_last_state(server_id, "manual")
+    _failsafe_due[server_id] = (host, reason)
+
+
+async def _retry_fail_safe(ctx, server_id: str) -> None:
+    async with fan_lock(server_id):
+        server = await ctx.db.fetchone("SELECT * FROM servers WHERE id = ?", (server_id,))
+        host, reason = _failsafe_due.get(server_id, (None, None))
+        if server and server["host"] == host:
+            await _recover_to_bmc_auto(
+                ctx, server_id, host, server["username_enc"], server["password_enc"],
+                reason=reason, vendor=server["vendor"] or "dell", again=True,
+            )
+
+
+async def _fail_safe(ctx, server, reason: str) -> None:
+    """The fail-safe, for a server the loop is driving."""
+    async with _while_driving(ctx, server):
+        await _recover_to_bmc_auto(
+            ctx, server["id"], server["host"], server["username_enc"], server["password_enc"],
+            reason=reason, vendor=server["vendor"] or "dell",
+        )
+
+
+# How long whoever removes a server waits for its fans to be back, and how long they go on being
+# tried after that.
+_RELEASE_SECONDS = 10.0
+_RELEASE_LIMIT_SECONDS = 600.0
+# How long the BMCs may hold up the end of the app.
+_SHUTDOWN_SECONDS = 15.0
+_RETRY_SECONDS = 1.0
+_ACCEPTED = FanWriteResult(True, "ok", None, "")
+_releases: set[asyncio.Task] = set()
+
+
+async def _set_auto(ctx, server) -> FanWriteResult:
+    from backend.core.crypto import decrypt
+    from backend.main import auth
+
+    key = auth.get_encryption_key()
+    user, password = (decrypt(server[k], key) for k in ("username_enc", "password_enc"))
+    try:
+        return await ctx.ipmi.set_fan_mode(
+            server["host"], user, password, manual=False, vendor=server["vendor"] or "dell"
+        ) or _ACCEPTED
+    except Exception as why:
+        return classify_ipmi_error(why)
+
+
+async def _until_auto(ask, seconds: float, pause: float) -> str | None:
+    """Ask a BMC to take its fans back until it does. Returns why it did not, or None.
+
+    A refusal is final: only a BMC that is busy or silent is asked again.
+    """
+    why = "no answer"
+    try:
+        async with asyncio.timeout(seconds):
+            while not (result := await ask()).ok:
+                why = result.detail
+                if result.kind != "transient":
+                    return why
+                await asyncio.sleep(pause)
+            return None
+    except TimeoutError:
+        return why
+
+
+async def release_fans(ctx, server) -> None:
+    """Give the fans back to the BMC of a server that IPMIDeck stops controlling.
+
+    Otherwise they would stay at their last speed with nobody watching the temperatures.
+    ``server``: its row as it was before it was removed, or before its address or vendor changed.
+    """
+    server_id, vendor = server["id"], server["vendor"] or "dell"
+    modes = {server["fan_desired_mode"] or "auto", get_last_state(server_id)["mode"]}
+    # A lock that is taken: a speed is being written right now, and nobody has noted it yet.
+    driven = server["fanpilot_enabled"] or modes != {"auto"} or fan_lock(server_id).locked()
+    if not is_fan_capable(vendor) or not driven:
+        return
+    stop_detection(server_id)
+    await return_fans(ctx, server)
+
+
+async def return_fans(ctx, server, wait: bool = True) -> None:
+    """Have the BMC of a server drive its fans again, unless something here is driving them.
+
+    One that is busy or silent only holds up the caller for a while, or not at all without
+    ``wait``: the rest is done in the background.
+    """
+    task = asyncio.create_task(_release(ctx, server))
+    _releases.add(task)
+    task.add_done_callback(_releases.discard)
+    if wait:
+        await asyncio.wait({task}, timeout=_RELEASE_SECONDS)
+
+
+async def _release(ctx, server) -> None:
+    server_id, why = server["id"], "the app was stopped"
+    try:
+        async with fan_lock(server_id):  # after the write that may be going on
+            now = await _machine_now(ctx, server_id)
+            if now and now != _machine(server):
+                # The new machine starts on automatic. A profile goes on: the loop drives it.
+                await ctx.db.execute(
+                    "UPDATE servers SET fan_desired_mode = 'auto', fan_desired_speed = NULL "
+                    "WHERE id = ? AND fanpilot_enabled = 0", (server_id,),
+                )
+                await ctx.db.commit()
+                set_last_state(server_id, "auto")
+                await announce_state(ctx, server_id)
+        why = await _until_auto(
+            partial(_release_once, ctx, server), _RELEASE_LIMIT_SECONDS, 5 * _RETRY_SECONDS
+        )
+    except Exception as error:
+        why = repr(error)
+    finally:
+        if why:
+            logger.warning("Fans of %s not given back to its BMC: %s", server_id, why)
+    await _forget_if_removed(ctx, server_id)
+
+
+def _machine(server) -> tuple[str, str]:
+    """What a server's commands depend on: its address and its vendor."""
+    return server["host"], server["vendor"] or "dell"
+
+
+async def _machine_now(ctx, server_id: str) -> tuple[str, str] | None:
+    now = await ctx.db.fetchone("SELECT host, vendor FROM servers WHERE id = ?", (server_id,))
+    return now and _machine(now)
+
+
+async def _release_once(ctx, server) -> FanWriteResult:
+    # The lock is that of the machine the server is now, which must not wait for the old one.
+    same = await _machine_now(ctx, server["id"]) == _machine(server)
+    async with fan_lock(server["id"]) if same else nullcontext():
+        rows = await ctx.db.fetchall(
+            "SELECT id FROM servers WHERE host = ? AND COALESCE(vendor, 'dell') = ?",
+            _machine(server),
+        )
+        # Not the mode in the row: a fixed speed stays there after a fail-safe has ended it.
+        if any(get_last_state(row["id"])["mode"] != "auto" for row in rows):
+            return _ACCEPTED  # its fans are being driven, maybe as another server
+        return await _set_auto(ctx, server)
 
 
 # === P0-3 read-back state ===
@@ -462,10 +688,16 @@ def forget_server(server_id: str) -> None:
     for tracker in (
         _controllers, _last_state, _last_online_state, _monitoring_only_alerted,
         _garbage_counts, _source_last_seen, _pending_readback, _last_commanded_speed,
-        _curve_problem_alerted, _detection_error,
+        _curve_problem_alerted, _detection_error, _failsafe_due, _fan_locks,
     ):
         _drop_server(tracker, server_id)
     stop_detection(server_id)
+
+
+async def _forget_if_removed(ctx, server_id: str) -> None:
+    """End a task that may have gone on after its server was removed, and forgotten, meanwhile."""
+    if not await ctx.db.fetchone("SELECT 1 FROM servers WHERE id = ?", (server_id,)):
+        forget_server(server_id)
 
 
 # Read-back dead-band: ignore RPM changes smaller than this fraction of baseline OR this
@@ -532,7 +764,10 @@ async def _report_curve_problem(ctx, server, key: str, problem: str | None) -> N
     )
     if ctx.ws is not None:
         try:
-            await ctx.ws.broadcast_alert(server_id, "warning", "FanPilot", message, 100)
+            await ctx.ws.broadcast_alert(
+                server_id, "warning", "FanPilot", message, 100, profile=profile,
+                code="curve_empty" if problem == CURVE_EMPTY else "curve_unreadable",
+            )
         except Exception:
             logger.exception("FanPilot: curve alert broadcast failed for %s", server_id)
 
@@ -589,7 +824,8 @@ async def _apply_fan_write(
     False when it fell back to fail-safe (the caller must NOT broadcast a false 'active').
 
     Reaction policy:
-      - transient failure -> up to _WRITE_RETRY_ATTEMPTS in-tick retries (~1-2s backoff)
+      - transient failure -> up to _WRITE_RETRY_ATTEMPTS in-tick retries (~1-2s backoff), each
+        only if the server is still driven the same way; the fans are free in between
       - hard reject / unsupported -> NO retries (deterministic; retrying can't succeed)
       - either exhaustion -> _recover_to_bmc_auto(reason='write_rejected') + critical alert
       - accepted -> arm a best-effort next-tick read-back (records applied_unverified)
@@ -631,29 +867,24 @@ async def _apply_fan_write(
                 return everything
         return await ctx.ipmi.set_fan_speeds(host, user, pwd, speeds, vendor=vendor)
 
-    mode_res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=True, vendor=vendor)
-    res = await write_speed()
-    # A rejected mode set is as fatal as a rejected speed set.
-    if mode_res is not None and not mode_res.ok:
-        res = mode_res
-
-    if not res.ok:
-        if res.kind == "transient":
-            # Bounded in-tick retries only for transient failures (D-P03-04). A hard
-            # reject / unsupported skips this loop entirely — retrying can't succeed.
-            # C2: retry BOTH writes; a transient mode failure must not be masked by a
-            # successful speed retry (the BMC could otherwise stay in auto while the speed
-            # write reports ok). Mirror the initial-attempt fold and break only when BOTH ok.
-            for attempt in range(_WRITE_RETRY_ATTEMPTS):
-                await asyncio.sleep(1.0 * (attempt + 1))
-                mode_res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=True, vendor=vendor)
-                res = await write_speed()
-                # A rejected mode set is as fatal as a rejected speed set (same fold as above).
-                if mode_res is not None and not mode_res.ok:
-                    res = mode_res
-                if res.ok:
-                    break
-        if not res.ok:
+    for attempt in range(_WRITE_RETRY_ATTEMPTS + 1):
+        if attempt:
+            await asyncio.sleep(_RETRY_SECONDS * attempt)
+        async with _while_driving(ctx, server):
+            # C2: every attempt sends BOTH writes; a transient mode failure must not be masked by
+            # a successful speed write (the BMC could otherwise stay in auto while the speed
+            # write reports ok).
+            mode_res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=True, vendor=vendor)
+            res = await write_speed()
+            # A rejected mode set is as fatal as a rejected speed set.
+            if mode_res is not None and not mode_res.ok:
+                res = mode_res
+            if res.ok:
+                break
+            if res.kind == "transient" and attempt < _WRITE_RETRY_ATTEMPTS:
+                # Bounded in-tick retries only for transient failures (D-P03-04). A hard
+                # reject / unsupported gets none — retrying can't succeed.
+                continue
             # Hard reject OR retries exhausted OR unsupported -> fail-safe + alert + STOP
             # broadcasting active control (today the loop swallowed the exception and still
             # broadcast a false 'fanpilot active').
@@ -665,6 +896,7 @@ async def _apply_fan_write(
             await ctx.ws.broadcast_alert(
                 server_id, "critical", "FanPilot",
                 f"Fan write rejected ({res.detail})", target_speed,
+                code="write_rejected",
             )
             return False  # caller must NOT broadcast a false 'fanpilot active'
 
@@ -694,7 +926,7 @@ class _FailedSafe(Exception):
 
 async def _curve_target(
     ctx, server, key: str, stale_threshold: float, auto_recover_enabled: bool
-) -> tuple[int, float, bool] | None:
+) -> tuple[int, float | None, bool] | None:
     """The speed a profile asks for now: (percent, temperature followed, over the safety limit).
 
     ``server`` is a row of the main query: the server and the profile to evaluate. ``key`` names
@@ -705,7 +937,9 @@ async def _curve_target(
     server_id = server["id"]
     curve_json = server["curve_points"]
     if not curve_json:
-        return None
+        # The profile is not there any more: the same answer as for a curve without points.
+        await _report_curve_problem(ctx, server, key, CURVE_EMPTY)
+        return 100, None, False
 
     # A stored curve that is not even JSON is the same case as an unreadable
     # one: it resolves to 100% and is reported, rather than skipping the tick
@@ -713,7 +947,7 @@ async def _curve_target(
     try:
         curve_points = json.loads(curve_json)
         curve_issue = curve_problem(curve_points)
-    except (json.JSONDecodeError, TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         curve_points = []
         curve_issue = CURVE_NOT_JSON
 
@@ -721,7 +955,7 @@ async def _curve_target(
     # limits are read again every time, so an edited or a different profile counts at once.
     ctrl = _controllers.setdefault(key, FanPilotController(server_id=key))
     ctrl.hysteresis = server["hysteresis"] or 3.0
-    ctrl.safety_threshold = server["safety_threshold"] or 85.0
+    ctrl.safety_threshold = min(server["safety_threshold"] or 85.0, MAX_SAFETY_THRESHOLD)
 
     # Latest reading of every sensor the profile follows (one query each, at
     # most MAX_SOURCE_SENSORS). 04-W1-02: also pull the timestamps for the
@@ -753,14 +987,11 @@ async def _curve_target(
                 server_id, stale_threshold, missing_names,
             )
             if auto_recover_enabled:
-                await _recover_to_bmc_auto(
-                    ctx, server_id, server["host"],
-                    server["username_enc"], server["password_enc"],
-                    reason="source_missing", vendor=server["vendor"] or "dell",
-                )
+                await _fail_safe(ctx, server, reason="source_missing")
                 await ctx.ws.broadcast_alert(
                     server_id, "critical", missing_names,
                     "Source sensor reading vanished; failed safe", None,
+                    code="source_missing",
                 )
                 raise _FailedSafe
         return None
@@ -777,20 +1008,21 @@ async def _curve_target(
         if reading_ts is not None and (oldest is None or reading_ts < oldest[1]):
             oldest = (name, reading_ts)
     if oldest is not None:
-        age_seconds = (datetime.utcnow() - oldest[1]).total_seconds()
+        now = datetime.utcnow()
+        age_seconds = (now - oldest[1]).total_seconds()
         if age_seconds > stale_threshold:
+            limit = now - timedelta(seconds=stale_threshold)
+            stamps = [_parse_sqlite_timestamp(row["timestamp"]) for _name, row in readings]
+            if _loop_started and _loop_started >= limit and not any(s and s >= limit for s in stamps):
+                # All from before a stop: the first new one gets as long to arrive as any other.
+                return None
             logger.warning(
                 "FanPilot freshness-gate triggered server_id=%s "
                 "age=%.1fs threshold=%.1fs sensor=%s",
                 server_id, age_seconds, stale_threshold, oldest[0],
             )
             if auto_recover_enabled:
-                await _recover_to_bmc_auto(
-                    ctx, server_id, server["host"],
-                    server["username_enc"], server["password_enc"],
-                    reason="sensor_stale",
-                    vendor=server["vendor"] or "dell",
-                )
+                await _fail_safe(ctx, server, reason="sensor_stale")
                 raise _FailedSafe
             # Don't pass stale data to compute_fan_speed.
             return None
@@ -818,15 +1050,11 @@ async def _curve_target(
             "threshold=%d sensor=%s",
             server_id, worst[1], GARBAGE_DEBOUNCE_TICKS, worst[0],
         )
-        await _recover_to_bmc_auto(
-            ctx, server_id, server["host"],
-            server["username_enc"], server["password_enc"],
-            reason="sensor_garbage", vendor=server["vendor"] or "dell",
-        )
+        await _fail_safe(ctx, server, reason="sensor_garbage")
         await ctx.ws.broadcast_alert(
             server_id, "critical", worst[0],
             f"Implausible sensor value {worst[1]}C; failed safe",
-            worst[1],
+            worst[1], code="sensor_garbage",
         )
         # Reset after acting; recovery set fanpilot_enabled=0 so the server
         # won't re-enter this loop until the operator re-engages.
@@ -848,6 +1076,7 @@ async def _curve_target(
     current_temp = combine_temps(values, sensor_mode)
     await _report_curve_problem(ctx, server, key, curve_issue)
     target_speed = ctrl.compute_fan_speed(curve_points, current_temp, safety_temp=max(values))
+    notifier.fan_limit(server["id"], ctrl.over_limit, max(values), ctrl.safety_threshold)
     return target_speed, current_temp, ctrl.over_limit
 
 
@@ -873,13 +1102,11 @@ async def _groups_tick(ctx, server, stale_threshold: float, auto_recover_enabled
     if not layout["groups"]:
         # The address or the vendor changed after the groups were made: these commands may now
         # move other fans, or none.
-        await _recover_to_bmc_auto(
-            ctx, server_id, server["host"], server["username_enc"], server["password_enc"],
-            reason="fan_groups_unusable", vendor=server["vendor"] or "dell",
-        )
+        await _fail_safe(ctx, server, reason="fan_groups_unusable")
         await ctx.ws.broadcast_alert(
             server_id, "critical", "FanPilot",
             "The fan groups do not match this server any more; failed safe", None,
+            code="fan_groups_unusable",
         )
         return
 
@@ -889,6 +1116,7 @@ async def _groups_tick(ctx, server, stale_threshold: float, auto_recover_enabled
         "AND status = 'critical' LIMIT 1",
         (server_id, f"-{int(stale_threshold)} seconds"),
     ) is not None
+    notifier.fan_limit(server_id, hot)
 
     targets: list[int | None] = []
     for index, group in enumerate(layout["groups"]):
@@ -945,7 +1173,6 @@ async def _groups_tick(ctx, server, stale_threshold: float, auto_recover_enabled
 _detections: dict[str, dict] = {}        # server id -> progress, while it runs
 _detection_tasks: set[asyncio.Task] = set()
 _detection_error: dict[str, str] = {}    # server id -> why the last one stopped
-_current_server: str | None = None       # the server the curve loop is working on
 
 
 def start_detection(server) -> None:
@@ -979,16 +1206,31 @@ def detection_state(server_id: str) -> dict:
 
 
 async def _run_detection(server) -> None:
+    from backend.modules import get_ctx
+
+    server_id = server["id"]
+    async with fan_lock(server_id):  # the curve loop may still be finishing its write
+        error = await _detect(server)
+    if error:
+        _detection_error[server_id] = error
+    _detections.pop(server_id, None)
+    await _forget_if_removed(get_ctx(), server_id)
+    # A server whose loop was driving it (a profile, its groups) gets its speeds back now.
+    wake_loop()
+
+
+async def _detect(server) -> str | None:
+    """Recognise the fans, save them and give them back. Returns why it did not work, or None."""
     from backend.core.crypto import decrypt
     from backend.main import auth
     from backend.modules import get_ctx
 
     ctx = get_ctx()
     server_id, vendor = server["id"], (server["vendor"] or "dell").lower()
+    # Kept here: a module that is stopped does not wait forever, and then empties _detections.
+    progress = _detections.get(server_id) or {"stop": True}
     error = None
     try:
-        while _current_server == server_id:  # let the curve loop finish its write
-            await asyncio.sleep(0.2)
         key = auth.get_encryption_key()
         login = (
             server["host"], decrypt(server["username_enc"], key),
@@ -996,7 +1238,7 @@ async def _run_detection(server) -> None:
         )
         await mark_probing(ctx.db, server_id, True)
         controls = await detect_controls(
-            ctx.ipmi, login, vendor, _detections[server_id],
+            ctx.ipmi, login, vendor, progress,
             settle=1.0 if ctx.config.demo else SETTLE_SECONDS,
         )
         await save_controls(ctx.db, server_id, server["host"], vendor, controls)
@@ -1005,18 +1247,15 @@ async def _run_detection(server) -> None:
     except Exception:
         logger.exception("Fan recognition failed on %s", server_id)
         error = "no_answer"
-    _detections[server_id]["phase"] = "end"
-    if not await _give_fans_back(ctx, server):
-        error = "not_restored"
-    if error:
-        _detection_error[server_id] = error
-    _detections.pop(server_id, None)
-    # A server whose loop was driving it (a profile, its groups) gets its speeds back now.
-    wake_loop()
+    progress["phase"] = "end"
+    return error if await _give_fans_back(ctx, server) else "not_restored"
 
 
 async def _give_fans_back(ctx, server) -> bool:
-    """End a recognition: back to the BMC, then to the fixed speed the user had chosen, if any."""
+    """End a recognition: back to the BMC, then to the fixed speed the user has chosen, if any.
+
+    Called with the lock of the server held.
+    """
     from backend.core.crypto import decrypt
     from backend.main import auth
 
@@ -1032,25 +1271,146 @@ async def _give_fans_back(ctx, server) -> bool:
             if result.ok:
                 break
             await asyncio.sleep(1.0 * (attempt + 1))
-        if result.ok and server["fan_desired_mode"] == "manual":
+        # Read now: meanwhile the server may have been removed, or have become another machine.
+        now = await ctx.db.fetchone(
+            "SELECT host, vendor, fan_desired_mode, fan_desired_speed FROM servers WHERE id = ?",
+            (server_id,),
+        )
+        same = now and (now["host"], now["vendor"]) == (server["host"], server["vendor"])
+        if result.ok and same and now["fan_desired_mode"] == "manual":
             result = await ctx.ipmi.set_fan_mode(*login, manual=True, vendor=vendor)
             if result.ok:
+                speed = now["fan_desired_speed"]
                 result = await ctx.ipmi.set_fan_speed(
-                    *login, int(server["fan_desired_speed"] or 100), vendor=vendor
+                    *login, 100 if speed is None else int(speed), vendor=vendor
                 )
         if result.ok:
-            await mark_probing(ctx.db, server_id, False)
+            if now:
+                await mark_probing(ctx.db, server_id, False)
             return True
         logger.warning("Fans of %s not given back: %s", server_id, result.detail)
     except Exception:
         logger.exception("Fans of %s not given back", server_id)
+    notifier.fans_not_returned(server_id)
     if ctx.ws is not None:
         await ctx.ws.broadcast_alert(
             server_id, "critical", "FanPilot",
             "The fans could not be given back to the BMC after the recognition; "
-            "set the fan mode again", None,
+            "set the fan mode again", None, code="fans_not_returned",
         )
     return False
+
+
+async def _end_recognition(ctx, row) -> None:
+    """Give back the fans a recognition was holding when the app went down."""
+    logger.warning("Fan recognition was interrupted on %s: restoring auto", row["id"])
+    try:
+        async with fan_lock(row["id"]):
+            await _give_fans_back(ctx, row)
+    except Exception:
+        logger.exception("Could not finish the interrupted fan recognition of %s", row["id"])
+
+
+async def _resume_server(ctx, row, gap: float, threshold: int) -> None:
+    """Resume one server, or fail it safe: see _startup_state_resume, which reads its row."""
+    from backend.core.crypto import decrypt
+    from backend.main import auth
+
+    server_id = row["id"]
+    desired_mode = row["fan_desired_mode"] or ""
+    try:
+        key = auth.get_encryption_key()
+        async with fan_lock(server_id):
+            now = await ctx.db.fetchone(
+                "SELECT fan_desired_mode, fan_desired_speed FROM servers WHERE id = ?", (server_id,)
+            )
+            if not now or any(now[k] != row[k] for k in ("fan_desired_mode", "fan_desired_speed")):
+                return  # changed by hand while the app was starting
+            if desired_mode in ("fanpilot", "groups") and not row["fanpilot_enabled"]:
+                # Its BMC had not taken the fail-safe yet when the app went down.
+                _fail_safe_later(server_id, row["host"], row["vendor"] or "dell", "startup_stale")
+                return
+            if gap < threshold:
+                # RESUME persisted intent — a manual 100% pin survives a quick restart.
+                if desired_mode == "manual" and row["fan_desired_speed"] is not None:
+                    speed = int(row["fan_desired_speed"])
+                    host = row["host"]
+                    user = decrypt(row["username_enc"], key)
+                    pwd = decrypt(row["password_enc"], key)
+                    vendor = row["vendor"] or "dell"
+                    # 05-01 structured-write path; honor .ok (a rejected resume must not
+                    # be claimed as success).
+                    mode_r = await ctx.ipmi.set_fan_mode(
+                        host, user, pwd, manual=True, vendor=vendor
+                    )
+                    speed_r = await ctx.ipmi.set_fan_speed(
+                        host, user, pwd, speed, vendor=vendor
+                    )
+                    resume_ok = (mode_r is None or mode_r.ok) and (
+                        speed_r is None or speed_r.ok
+                    )
+                    if resume_ok:
+                        set_last_state(server_id, "manual", speed)
+                        await announce_state(ctx, server_id)
+                        logger.info(
+                            "FanPilot startup resume: re-applied manual @ %d%% "
+                            "server_id=%s gap=%.0fs", speed, server_id, gap,
+                        )
+                    else:
+                        # C9: a rejected resume is NOT a success — FAIL SAFE (operator
+                        # failsafe) + critical alert, mirroring the runtime _apply_fan_write
+                        # rejection path. Log-only would leave an unknown fan state (the
+                        # GPU-cook condition on the resume path).
+                        failed = (
+                            speed_r if (speed_r is not None and not speed_r.ok) else mode_r
+                        )
+                        logger.warning(
+                            "FanPilot startup resume: manual re-apply REJECTED -> fail-safe "
+                            "server_id=%s detail=%s",
+                            server_id,
+                            failed.detail if failed is not None else "",
+                        )
+                        await _recover_to_bmc_auto(
+                            ctx, server_id, row["host"], row["username_enc"],
+                            row["password_enc"], reason="startup_resume_rejected",
+                            vendor=row["vendor"] or "dell",
+                        )
+                        # ctx.ws may be None in some call paths — guard the alert.
+                        if ctx.ws is not None:
+                            await ctx.ws.broadcast_alert(
+                                server_id, "critical", "FanPilot",
+                                f"Startup resume rejected "
+                                f"({failed.detail if failed is not None else ''})",
+                                speed, code="resume_rejected",
+                            )
+                elif desired_mode in ("fanpilot", "groups") or row["fanpilot_enabled"]:
+                    # Keep fanpilot_enabled=1; the main loop drives the write. Reflect
+                    # the resumed mode in the cache so /status is honest immediately.
+                    if desired_mode == "groups":
+                        set_groups_state(server_id)
+                    else:
+                        set_last_state(server_id, "fanpilot")
+                    logger.info(
+                        "FanPilot startup resume: keeping fanpilot enabled "
+                        "server_id=%s gap=%.0fs", server_id, gap,
+                    )
+            else:
+                # STALE: gap >= threshold -> operator fail-safe (NEVER silent BMC auto).
+                # Don't blindly re-apply a possibly-stale low value across a long outage.
+                logger.warning(
+                    "FanPilot startup resume: STALE gap=%.0fs >= threshold=%ds -> "
+                    "fail-safe server_id=%s", gap, threshold, server_id,
+                )
+                await _recover_to_bmc_auto(
+                    ctx, server_id, row["host"], row["username_enc"],
+                    row["password_enc"], reason="startup_stale",
+                    vendor=row["vendor"] or "dell",
+                )
+    except Exception:
+        # Per-server isolation: one bad BMC must not block resume for the others.
+        logger.exception(
+            "FanPilot startup resume failed for server %s", server_id
+        )
 
 
 async def _startup_state_resume(ctx) -> None:
@@ -1077,26 +1437,21 @@ async def _startup_state_resume(ctx) -> None:
     loop. No 'recovered' command_log marker is needed for startup logic anymore (that marker only
     existed to stop the old command_log query from re-firing).
     """
-    from backend.core.crypto import decrypt
-    from backend.main import auth
-
     # First the fans a recognition was holding when the app went down: back to the BMC. What the
     # server was doing before (a fixed speed, a profile, its groups) is then resumed below.
+    interrupted, intent_rows, gap, threshold = [], [], None, 0
     try:
-        for row in await ctx.db.fetchall(
-            "SELECT s.id, s.host, s.username_enc, s.password_enc, s.vendor, s.fan_desired_mode, "
-            "s.fan_desired_speed FROM fan_layouts l JOIN servers s ON s.id = l.server_id "
-            "WHERE l.probing = 1"
-        ):
-            logger.warning("Fan recognition was interrupted on %s: restoring auto", row["id"])
-            await _give_fans_back(ctx, row)
+        interrupted = await ctx.db.fetchall(
+            "SELECT s.id, s.host, s.username_enc, s.password_enc, s.vendor "
+            "FROM fan_layouts l JOIN servers s ON s.id = l.server_id WHERE l.probing = 1"
+        )
     except Exception:
-        logger.exception("Could not finish an interrupted fan recognition")
+        logger.exception("Could not look for an interrupted fan recognition")
 
     try:
         last_alive_raw = await ctx.db.get_config("fanpilot.last_alive_at", None)
-        threshold = int(
-            await ctx.db.get_config("fanpilot.resume_threshold_seconds", "3600") or "3600"
+        threshold = _whole_number(
+            await ctx.db.get_config("fanpilot.resume_threshold_seconds", "3600"), 3600
         )
         last_alive = _parse_sqlite_timestamp(last_alive_raw)
         # NAIVE UTC on both sides (FanPilot module convention) — mixing naive/aware raises.
@@ -1112,104 +1467,158 @@ async def _startup_state_resume(ctx) -> None:
         )
         if not intent_rows:
             logger.info("FanPilot startup resume: no servers with non-auto intent")
-            return
-        if gap is None:
+        elif gap is None:
             # First boot / no heartbeat — nothing to resume; do NOT reset or fail-safe.
             logger.info(
                 "FanPilot startup resume: no heartbeat (first boot); leaving "
                 "%d server(s) as-is", len(intent_rows),
             )
-            return
-
-        key = auth.get_encryption_key()
-        for row in intent_rows:
-            server_id = row["id"]
-            desired_mode = row["fan_desired_mode"] or ""
-            try:
-                if gap < threshold:
-                    # RESUME persisted intent — a manual 100% pin survives a quick restart.
-                    if desired_mode == "manual" and row["fan_desired_speed"] is not None:
-                        speed = int(row["fan_desired_speed"])
-                        host = row["host"]
-                        user = decrypt(row["username_enc"], key)
-                        pwd = decrypt(row["password_enc"], key)
-                        vendor = row["vendor"] or "dell"
-                        # 05-01 structured-write path; honor .ok (a rejected resume must not
-                        # be claimed as success).
-                        mode_r = await ctx.ipmi.set_fan_mode(
-                            host, user, pwd, manual=True, vendor=vendor
-                        )
-                        speed_r = await ctx.ipmi.set_fan_speed(
-                            host, user, pwd, speed, vendor=vendor
-                        )
-                        resume_ok = (mode_r is None or mode_r.ok) and (
-                            speed_r is None or speed_r.ok
-                        )
-                        if resume_ok:
-                            set_last_state(server_id, "manual", speed)
-                            await announce_state(ctx, server_id)
-                            logger.info(
-                                "FanPilot startup resume: re-applied manual @ %d%% "
-                                "server_id=%s gap=%.0fs", speed, server_id, gap,
-                            )
-                        else:
-                            # C9: a rejected resume is NOT a success — FAIL SAFE (operator
-                            # failsafe) + critical alert, mirroring the runtime _apply_fan_write
-                            # rejection path. Log-only would leave an unknown fan state (the
-                            # GPU-cook condition on the resume path).
-                            failed = (
-                                speed_r if (speed_r is not None and not speed_r.ok) else mode_r
-                            )
-                            logger.warning(
-                                "FanPilot startup resume: manual re-apply REJECTED -> fail-safe "
-                                "server_id=%s detail=%s",
-                                server_id,
-                                failed.detail if failed is not None else "",
-                            )
-                            await _recover_to_bmc_auto(
-                                ctx, server_id, row["host"], row["username_enc"],
-                                row["password_enc"], reason="startup_resume_rejected",
-                                vendor=row["vendor"] or "dell",
-                            )
-                            # ctx.ws may be None in some call paths — guard the alert.
-                            if ctx.ws is not None:
-                                await ctx.ws.broadcast_alert(
-                                    server_id, "critical", "FanPilot",
-                                    f"Startup resume rejected "
-                                    f"({failed.detail if failed is not None else ''})",
-                                    speed,
-                                )
-                    elif desired_mode in ("fanpilot", "groups") or row["fanpilot_enabled"]:
-                        # Keep fanpilot_enabled=1; the main loop drives the write. Reflect
-                        # the resumed mode in the cache so /status is honest immediately.
-                        if desired_mode == "groups":
-                            set_groups_state(server_id)
-                        else:
-                            set_last_state(server_id, "fanpilot")
-                        logger.info(
-                            "FanPilot startup resume: keeping fanpilot enabled "
-                            "server_id=%s gap=%.0fs", server_id, gap,
-                        )
-                else:
-                    # STALE: gap >= threshold -> operator fail-safe (NEVER silent BMC auto).
-                    # Don't blindly re-apply a possibly-stale low value across a long outage.
-                    logger.warning(
-                        "FanPilot startup resume: STALE gap=%.0fs >= threshold=%ds -> "
-                        "fail-safe server_id=%s", gap, threshold, server_id,
-                    )
-                    await _recover_to_bmc_auto(
-                        ctx, server_id, row["host"], row["username_enc"],
-                        row["password_enc"], reason="startup_stale",
-                        vendor=row["vendor"] or "dell",
-                    )
-            except Exception:
-                # Per-server isolation: one bad BMC must not block resume for the others.
-                logger.exception(
-                    "FanPilot startup resume failed for server %s", server_id
-                )
+            intent_rows = []
     except Exception:
         # Best-effort: a query/config failure must not stop the loop from starting.
         logger.exception("FanPilot startup state-resume failed; continuing")
+
+    # All at once: one BMC that does not answer must not hold up the others. A server in both
+    # lists gets its fans back first: that is first in line for its lock.
+    await asyncio.gather(
+        *(_end_recognition(ctx, row) for row in interrupted),
+        *(_resume_server(ctx, row, gap, threshold) for row in intent_rows),
+    )
+
+
+# Every server the loop drives, with the profile it follows. All of them regardless of is_online,
+# so that one going offline is seen.
+_DRIVEN_SERVERS = (
+    "SELECT s.id, s.host, s.username_enc, s.password_enc, s.vendor, s.fanpilot_profile_id, "
+    "s.fanpilot_enabled, s.fan_desired_mode, s.is_online, s.last_seen, fp.curve_points, "
+    "fp.hysteresis, fp.safety_threshold, fp.source_sensor, fp.source_sensors, fp.sensor_mode, "
+    "fp.name as profile_name "
+    "FROM servers s "
+    "LEFT JOIN fan_profiles fp ON s.fanpilot_profile_id = fp.id "
+    "WHERE s.fanpilot_enabled = 1"
+)
+
+
+async def _drive_server(ctx, server_id: str, stale_threshold: float, auto_recover: bool) -> None:
+    """One tick of one server. It has its own task: a slow BMC only delays itself."""
+    if server_id in _detections:
+        return
+    try:
+        if server_id in _failsafe_due:
+            await _retry_fail_safe(ctx, server_id)
+        elif server := await ctx.db.fetchone(f"{_DRIVEN_SERVERS} AND s.id = ?", (server_id,)):
+            await _tick(ctx, server, stale_threshold, auto_recover)
+    except (_FailedSafe, _Overtaken):
+        pass
+    except Exception:
+        logger.exception("FanPilot error setting speed on %s", server_id)
+    await _forget_if_removed(ctx, server_id)
+
+
+async def _tick(ctx, server, stale_threshold: float, auto_recover_enabled: bool) -> None:
+    server_id = server["id"]
+    current_online = bool(server["is_online"])
+    if not current_online and server["last_seen"] is None:
+        return  # Just added: its first read has not come yet, so it is not a server that went away.
+    # First time we see a server, assume it WAS online: one that is offline by then
+    # still has its fans where the last run of the app left them.
+    last_online = _last_online_state.get(server_id, True)
+
+    # 04-W1-01: Detect online→offline transition. Fire recovery at
+    # most ONCE per transition. Manual mode is NEVER touched — only
+    # fanpilot_enabled=1 servers reach this code path.
+    if last_online and not current_online:
+        if auto_recover_enabled:
+            await _fail_safe(ctx, server, reason="offline_transition")
+        else:
+            logger.warning(
+                "FanPilot offline transition for server %s but "
+                "auto-recover is disabled; fans may remain pinned "
+                "at last commanded speed.", server_id,
+            )
+        _last_online_state[server_id] = False
+        # Either path (recovery fired or toggle is off): don't try
+        # to compute fan speed for an offline server.
+        return
+
+    _last_online_state[server_id] = current_online
+
+    # Skip curve compute for offline servers. (Reached when the
+    # server has been continuously offline across multiple ticks.)
+    if not current_online:
+        return
+
+    # 08-03 (D-14): monitoring-only vendor (hpe/lenovo/generic — is_fan_capable
+    # is False). SKIP the fan write entirely; do NOT call _apply_fan_write and do
+    # NOT mutate fanpilot_enabled (so switching the vendor to a supported one
+    # auto-resumes control on a later tick). Alert ONCE per (server, vendor) — never
+    # once per tick — and re-arm on vendor change. This is a DIFFERENT path from the
+    # write_rejected fail-safe (which sets enabled=0); the write path below is simply
+    # never reached for these vendors, so the enabled=0 mutation no longer fires for
+    # a monitoring-only server. The unsupported-vendor guard INSIDE _apply_fan_write
+    # stays as defense-in-depth.
+    vendor = server["vendor"] or "dell"
+    if not is_fan_capable(vendor):
+        if _monitoring_only_alerted.get(server_id) != vendor:
+            _monitoring_only_alerted[server_id] = vendor
+            if ctx.ws is not None:
+                await ctx.ws.broadcast_alert(
+                    server_id, "warning", "FanPilot",
+                    f"FanPilot skipped: '{vendor}' is monitoring-only "
+                    f"(no IPMI fan control). Switch to a supported vendor to "
+                    f"enable control.",
+                    None, code="monitoring_only",
+                )
+        # Honest /status: not actively controlling (no false 'fanpilot active').
+        was_auto = get_last_state(server_id)["mode"] == "auto"
+        set_last_state(server_id, "auto")
+        if not was_auto:
+            await announce_state(ctx, server_id)
+        return
+    # Fan-capable vendor: re-arm the one-shot flag so a later monitoring-only
+    # switch alerts again.
+    _monitoring_only_alerted.pop(server_id, None)
+
+    # P0-3 best-effort read-back: confirm the PRIOR tick's accepted write
+    # actually moved the fans (records 'confirmed' / 'applied_unverified').
+    # Observational only — never trips recovery (D-P03-02).
+    await _readback_confirm(ctx, server)
+    async with _while_driving(ctx, server):
+        pass  # that took seconds: a tick that was overtaken meanwhile has nothing more to say
+
+    if server.get("fan_desired_mode") == "groups":
+        await _groups_tick(ctx, server, stale_threshold, auto_recover_enabled)
+        return
+    result = await _curve_target(ctx, server, server_id, stale_threshold, auto_recover_enabled)
+    if result is None:
+        return
+    target_speed, current_temp, _over_limit = result
+
+    # P0-3: _apply_fan_write consumes the FanWriteResult (transient retries /
+    # hard-reject immediate fall-back / recovery+alert) and returns whether the
+    # write was ACCEPTED. A rejected write returns False after firing the
+    # fail-safe — we must NOT then broadcast a false 'fanpilot active'.
+    if not await _apply_fan_write(ctx, server, target_speed):
+        return
+
+    # Cache for /status — UI reads mode + current_speed_pct from here. Before anything that lets
+    # another task run: a mode chosen meanwhile must stay the last one written.
+    if get_last_state(server_id)["speed_pct"] != target_speed:
+        wake_sensor_loop()
+    set_last_state(server_id, "fanpilot", target_speed)
+    await ctx.ws.broadcast_fanpilot_status(
+        server_id=server_id,
+        mode="fanpilot",
+        profile=server["profile_name"] or "Custom",
+        speed_pct=target_speed,
+        source_temp=current_temp,
+    )
+
+
+# How long the first ticks wait for the servers to be resumed. A BMC that does not answer is tried
+# for a minute or more: the others go on without it, and its own tick finds its lock taken.
+_RESUME_SECONDS = 5.0
+_loop_started: datetime | None = None
 
 
 async def fanpilot_loop():
@@ -1218,210 +1627,85 @@ async def fanpilot_loop():
 
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
 
-    global _running, _current_server
+    global _running, _loop_started
     _running = True
+    _loop_started = datetime.utcnow()
     logger.info("FanPilot loop started")
 
     # === SR: explicit-state startup resume (replaces FIX-03 layer-3 command_log inference) ===
     # Resume the operator's DESIRED fan state when the downtime gap is short (a manual 100%
     # pin survives a 3s restart — the GPU-cook fix), apply the operator fail-safe when the gap
     # is long, and NEVER silently revert a manual pin to BMC auto. See _startup_state_resume.
-    await _startup_state_resume(ctx)
+    resume = asyncio.create_task(_startup_state_resume(ctx))
 
     # Init the wake signal inside the loop's event loop (lazy, so wake_loop() before
     # the loop starts is a no-op).
     global _wake_event
     _wake_event = asyncio.Event()
 
-    while _running:
-        try:
-            ctx = get_ctx()  # Look up fresh inside the loop body (Decision J)
-            # SR heartbeat (D-SR-02): write the global last_alive_at at the TOP of each tick
-            # (naive UTC, FanPilot module convention) so a tick that then crashes still recorded
-            # "alive a moment ago". One global write per tick — never per-server. Best-effort:
-            # a heartbeat failure must never crash the loop. fanpilot.last_alive_at is INTERNAL
-            # (NOT in _ALLOWED_APP_CONFIG_KEYS — never web-settable).
+    ticks = ServerPolls()
+    woken = False
+    try:
+        await asyncio.wait({resume}, timeout=_RESUME_SECONDS)
+        while _running:
             try:
-                await ctx.db.set_config(
-                    "fanpilot.last_alive_at", datetime.utcnow().isoformat()
-                )
+                await _start_ticks(ticks, woken)
             except Exception:
-                logger.debug("FanPilot heartbeat write failed (non-fatal)", exc_info=True)
-            # 04-W1-01 (Codex HIGH fix): SELECT all fanpilot_enabled=1 servers
-            # regardless of is_online so the offline-transition handler CAN see
-            # newly-offline rows. The previous "AND s.is_online = 1" filter made
-            # offline rows invisible — recovery could never fire.
-            servers = await ctx.db.fetchall(
-                "SELECT s.id, s.host, s.username_enc, s.password_enc, s.vendor, "
-                "s.fanpilot_profile_id, "
-                "s.fanpilot_enabled, s.fan_desired_mode, s.is_online, fp.curve_points, fp.hysteresis, "
-                "fp.safety_threshold, fp.source_sensor, fp.source_sensors, fp.sensor_mode, "
-                "fp.name as profile_name "
-                "FROM servers s "
-                "LEFT JOIN fan_profiles fp ON s.fanpilot_profile_id = fp.id "
-                "WHERE s.fanpilot_enabled = 1"
-            )
+                logger.exception("Error in FanPilot loop")
 
-            # 04-W1-01: read the runtime toggle once per cycle (default ON when
-            # row is missing — safety-first per CONTEXT). OFF→ON flips take
-            # effect at the next tick without restart.
-            auto_recover_raw = await ctx.db.get_config(
-                "fanpilot.auto_recover_on_offline", "true"
-            )
-            auto_recover_enabled = (auto_recover_raw or "true").lower() == "true"
+            # Sleep up to 30s, but wake immediately if a route called wake_loop()
+            # (e.g. after a profile edit or activation), so changes go live within ~1s.
+            try:
+                await asyncio.wait_for(_wake_event.wait(), timeout=30)
+                woken = True
+            except asyncio.TimeoutError:
+                woken = False
+            _wake_event.clear()
+    finally:
+        _running = False
+        resume.cancel()
+        await asyncio.gather(resume, return_exceptions=True)
+        await ticks.stop()
+        logger.info("FanPilot loop stopped")
 
-            # 04-W1-02: freshness threshold = 2 × ipmi.poll_interval (seconds).
-            # Derived from existing config — no new config knob per CONTEXT.
-            stale_threshold = 2.0 * float(ctx.config.ipmi.poll_interval)
 
-            # Note: per-server credential decryption happens inside the helper functions
-            # (_apply_fan_write / _readback_confirm / _recover_to_bmc_auto), each with its
-            # own call-time auth/decrypt import — the loop body itself needs neither.
+async def _start_ticks(ticks: ServerPolls, woken: bool) -> None:
+    """Start a tick for every server that is driven, except those whose last one is still going."""
+    from backend.modules import get_ctx
 
-            for server in servers:
-                if not _running:
-                    break
+    ctx = get_ctx()  # Look up fresh inside the loop body (Decision J)
+    # SR heartbeat (D-SR-02): write the global last_alive_at at the TOP of each tick
+    # (naive UTC, FanPilot module convention) so a tick that then crashes still recorded
+    # "alive a moment ago". One global write per tick — never per-server. Best-effort:
+    # a heartbeat failure must never crash the loop. fanpilot.last_alive_at is INTERNAL
+    # (NOT in _ALLOWED_APP_CONFIG_KEYS — never web-settable).
+    try:
+        await ctx.db.set_config(
+            "fanpilot.last_alive_at", datetime.utcnow().isoformat()
+        )
+    except Exception:
+        logger.debug("FanPilot heartbeat write failed (non-fatal)", exc_info=True)
+    # 04-W1-01: read the runtime toggle once per cycle (default ON when
+    # row is missing — safety-first per CONTEXT). OFF→ON flips take
+    # effect at the next tick without restart.
+    auto_recover_raw = await ctx.db.get_config("fanpilot.auto_recover_on_offline", "true")
+    auto_recover_enabled = (auto_recover_raw or "true").lower() == "true"
 
-                server_id = server["id"]
-                if server_id in _detections:
-                    continue  # the recognition is moving its fans
-                _current_server = server_id
-                current_online = bool(server["is_online"])
-                # First time we see a server, assume it WAS online (most common
-                # case after process boot); this means the FIRST tick after a
-                # boot where a server is already offline does NOT spuriously
-                # treat it as a transition. The startup-recovery query (FIX-03
-                # layer 3) handles the unclean-shutdown case separately.
-                last_online = _last_online_state.get(server_id, True)
+    # 04-W1-02: freshness threshold = 2 × ipmi.poll_interval (seconds).
+    # Derived from existing config — no new config knob per CONTEXT.
+    stale_threshold = 2.0 * float(ctx.config.ipmi.poll_interval)
 
-                # 04-W1-01: Detect online→offline transition. Fire recovery at
-                # most ONCE per transition. Manual mode is NEVER touched — only
-                # fanpilot_enabled=1 servers reach this code path.
-                if last_online and not current_online:
-                    if auto_recover_enabled:
-                        await _recover_to_bmc_auto(
-                            ctx, server_id, server["host"],
-                            server["username_enc"], server["password_enc"],
-                            reason="offline_transition",
-                            vendor=server["vendor"] or "dell",
-                        )
-                    else:
-                        logger.warning(
-                            "FanPilot offline transition for server %s but "
-                            "auto-recover is disabled; fans may remain pinned "
-                            "at last commanded speed.", server_id,
-                        )
-                    _last_online_state[server_id] = False
-                    # Either path (recovery fired or toggle is off): don't try
-                    # to compute fan speed for an offline server.
-                    continue
-
-                _last_online_state[server_id] = current_online
-
-                # Skip curve compute for offline servers. (Reached when the
-                # server has been continuously offline across multiple ticks.)
-                if not current_online:
-                    continue
-
-                # 08-03 (D-14): monitoring-only vendor (hpe/lenovo/generic — is_fan_capable
-                # is False). SKIP the fan write entirely; do NOT call _apply_fan_write and do
-                # NOT mutate fanpilot_enabled (so switching the vendor to a supported one
-                # auto-resumes control on a later tick). Alert ONCE per (server, vendor) — never
-                # once per tick — and re-arm on vendor change. This is a DIFFERENT path from the
-                # write_rejected fail-safe (which sets enabled=0); the write path below is simply
-                # never reached for these vendors, so the enabled=0 mutation no longer fires for
-                # a monitoring-only server. The unsupported-vendor guard INSIDE _apply_fan_write
-                # stays as defense-in-depth.
-                vendor = server["vendor"] or "dell"
-                if not is_fan_capable(vendor):
-                    if _monitoring_only_alerted.get(server_id) != vendor:
-                        _monitoring_only_alerted[server_id] = vendor
-                        if ctx.ws is not None:
-                            await ctx.ws.broadcast_alert(
-                                server_id, "warning", "FanPilot",
-                                f"FanPilot skipped: '{vendor}' is monitoring-only "
-                                f"(no IPMI fan control). Switch to a supported vendor to "
-                                f"enable control.",
-                                None,
-                            )
-                    # Honest /status: not actively controlling (no false 'fanpilot active').
-                    was_auto = get_last_state(server_id)["mode"] == "auto"
-                    set_last_state(server_id, "auto")
-                    if not was_auto:
-                        await announce_state(ctx, server_id)
-                    continue
-                # Fan-capable vendor: re-arm the one-shot flag so a later monitoring-only
-                # switch alerts again.
-                _monitoring_only_alerted.pop(server_id, None)
-
-                # P0-3 best-effort read-back: confirm the PRIOR tick's accepted write
-                # actually moved the fans (records 'confirmed' / 'applied_unverified').
-                # Observational only — never trips recovery (D-P03-02).
-                await _readback_confirm(ctx, server)
-
-                # One server at a time: the loop walks them in a fixed order, so an exception
-                # raised while evaluating one used to abort the whole pass and permanently
-                # starve every server after it — no curve evaluation, no fail-safe, no
-                # recovery, fans left at their last commanded speed.
-                try:
-                    if server.get("fan_desired_mode") == "groups":
-                        await _groups_tick(ctx, server, stale_threshold, auto_recover_enabled)
-                        continue
-                    result = await _curve_target(
-                        ctx, server, server_id, stale_threshold, auto_recover_enabled
-                    )
-                    if result is None:
-                        continue
-                    target_speed, current_temp, _over_limit = result
-
-                    # P0-3: _apply_fan_write consumes the FanWriteResult (transient retries /
-                    # hard-reject immediate fall-back / recovery+alert) and returns whether the
-                    # write was ACCEPTED. A rejected write returns False after firing the
-                    # fail-safe — we must NOT then broadcast a false 'fanpilot active'.
-                    accepted = await _apply_fan_write(ctx, server, target_speed)
-                    if not accepted:
-                        continue  # fail-safe fired; do NOT broadcast active
-
-                    # Broadcast status (accepted write only).
-                    await ctx.ws.broadcast_fanpilot_status(
-                        server_id=server_id,
-                        mode="fanpilot",
-                        profile=server["profile_name"] or "Custom",
-                        speed_pct=target_speed,
-                        source_temp=current_temp,
-                    )
-
-                    # Cache for /status — UI reads mode + current_speed_pct from here.
-                    if get_last_state(server_id)["speed_pct"] != target_speed:
-                        wake_sensor_loop()
-                    set_last_state(server_id, "fanpilot", target_speed)
-
-                except _FailedSafe:
-                    continue
-                except Exception:
-                    logger.exception("FanPilot error setting speed on %s", server_id)
-
-        except asyncio.CancelledError:
-            logger.info("FanPilot loop cancelled")
-            _running = False
-            return
-        except Exception:
-            logger.exception("Error in FanPilot loop")
-        _current_server = None
-
-        # Sleep up to 30s, but wake immediately if a route called wake_loop()
-        # (e.g. after a profile edit or activation), so changes go live within ~1s.
-        try:
-            await asyncio.wait_for(_wake_event.wait(), timeout=30)
-        except asyncio.TimeoutError:
-            pass
-        _wake_event.clear()
+    driven = [server["id"] for server in await ctx.db.fetchall(_DRIVEN_SERVERS)]
+    for server_id in {*driven, *_failsafe_due}:
+        ticks.start(
+            server_id,
+            partial(_drive_server, ctx, server_id, stale_threshold, auto_recover_enabled),
+            again=woken,
+        )
 
 
 async def fanpilot_shutdown():
     """Restore auto fan mode on all servers — CRITICAL for safety."""
-    from backend.core.crypto import decrypt
-    from backend.main import auth  # AuthManager not in ModuleContext — kept (Decision J)
     from backend.modules import get_ctx
 
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
@@ -1434,31 +1718,46 @@ async def fanpilot_shutdown():
     # A recognition gives the fans back by itself; one cut short is repaired at the next start.
     for server_id in _detections:
         stop_detection(server_id)
-    if _detection_tasks:
-        await asyncio.wait(_detection_tasks, timeout=15)
 
+    async def recognitions_end() -> None:
+        if _detection_tasks:
+            await asyncio.wait(_detection_tasks, timeout=15)
+
+    async def releases_end() -> None:
+        if _releases:
+            _, late = await asyncio.wait(_releases, timeout=_SHUTDOWN_SECONDS)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
+
+    # Also those that wait for the fail-safe: they are still at the last speed of a profile.
     servers = await ctx.db.fetchall(
         "SELECT id, host, username_enc, password_enc, vendor "
-        "FROM servers WHERE fanpilot_enabled = 1"
+        "FROM servers WHERE fanpilot_enabled = 1 OR fan_desired_mode IN ('fanpilot', 'groups')"
     )
 
-    if not servers:
-        return
-
-    key = auth.get_encryption_key()
-    for server in servers:
+    async def restore(server) -> None:
+        if not is_fan_capable(server["vendor"] or "dell"):
+            return
+        if server["id"] in _detections:
+            await recognitions_end()
         try:
-            host = server["host"]
-            user = decrypt(server["username_enc"], key)
-            pwd = decrypt(server["password_enc"], key)
-            # 04-W4-02: forward vendor (default 'dell' if NULL/empty).
-            await ctx.ipmi.set_fan_mode(
-                host, user, pwd, manual=False, vendor=server["vendor"] or "dell"
+            why = await _until_auto(
+                partial(_set_auto, ctx, server), _SHUTDOWN_SECONDS, _RETRY_SECONDS
             )
+        except Exception as error:
+            why = repr(error)
+        if why:
+            logger.error("Auto fan mode NOT restored on %s: %s", server["id"], why)
+        else:
             set_last_state(server["id"], "auto")
-            logger.info("Restored auto fan mode on %s (%s)", server["id"], host)
-        except Exception:
-            logger.exception("Failed to restore auto mode on %s", server["id"])
+            logger.info("Restored auto fan mode on %s (%s)", server["id"], server["host"])
+
+    # All at once: whoever stops the app may not wait long, and a BMC that does not answer must
+    # not leave the others without their fans back.
+    await asyncio.gather(
+        recognitions_end(), releases_end(), *(restore(server) for server in servers)
+    )
 
     _controllers.clear()
     _last_state.clear()
@@ -1471,5 +1770,7 @@ async def fanpilot_shutdown():
     _last_commanded_speed.clear()
     _detections.clear()
     _detection_error.clear()
-    global _wake_event
-    _wake_event = None
+    _failsafe_due.clear()
+    _fan_locks.clear()
+    global _wake_event, _loop_started
+    _wake_event = _loop_started = None

@@ -8,6 +8,10 @@ import "./styles/globals.css";
 
 installStaleBundleReload();
 
+// The browser keeps the pages it leaves, and Back would show the servers again after a logout.
+window.addEventListener("pagehide", () => { document.body.hidden = true; });
+window.addEventListener("pageshow", (e) => { if (e.persisted) window.location.reload(); });
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>

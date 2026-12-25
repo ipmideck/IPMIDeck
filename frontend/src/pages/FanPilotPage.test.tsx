@@ -10,6 +10,7 @@ vi.mock("@/modules/fanpilot/CurveEditor", async (original) => ({
   CurveEditor: () => <div />,
 }));
 
+import { toast } from "sonner";
 import { del, get, post } from "@/api/client";
 import type { FanGroup, FanLayout } from "@/modules/fanpilot/fanGroups";
 import FanPilotPage from "@/pages/FanPilotPage";
@@ -104,6 +105,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 describe("choosing Manual", () => {
@@ -182,7 +184,7 @@ describe("choosing Manual", () => {
 describe("fan groups", () => {
   const controls = [1, 2, 3].map((n) => ({ id: n - 1, fans: [`Fan ${n}`] }));
   const group = (name: string) => within(screen.getByRole("listitem", { name }));
-  const fan = (n: number) => button(`Fan ${n}300${n} RPM`);
+  const fan = (n: number) => button(`Fan ${n} 300${n} RPM`);
   const sent = () => vi.mocked(post).mock.calls;
 
   it("are not offered when the server only has one speed for every fan", async () => {
@@ -297,5 +299,142 @@ describe("fan groups", () => {
     fans.a = { mode: "groups", current_speed_pct: 100, groups: [{ name: "All", speed_pct: 100 }], hot: true };
     await show();
     expect(screen.getByText(/all fans are at 100%/)).toBeTruthy();
+  });
+});
+
+describe("profiles", () => {
+  const performance = {
+    ...silent, id: 2, name: "Performance", hysteresis: 5,
+    curve_points: [{ temp: 30, speed: 50 }, { temp: 70, speed: 90 }],
+  };
+  // The first group with this name: the others are inside the lists of the fan groups.
+  const card = (name: RegExp) =>
+    within(screen.getAllByRole("group", { name: "Profiles" })[0]).getByRole("button", { name });
+
+  beforeEach(() => {
+    const answer = vi.mocked(get).getMockImplementation()!;
+    vi.mocked(get).mockImplementation((async (url: string) =>
+      url.endsWith("/profiles") ? { profiles: [silent, performance] } : answer(url)) as typeof get);
+  });
+
+  it("say what each would do at the temperature of now, and which one is running", async () => {
+    fans.a = { mode: "fanpilot", current_speed_pct: 49 };
+    await show();
+    expect(card(/Silent/).textContent).toContain("Active50 °C → 49%");
+    expect(card(/Performance/).textContent).toContain("50 °C → 70%");
+    expect(card(/Performance/).textContent).not.toContain("Active");
+  });
+
+  it("are made from another one: its curve and limits, with a name and sensors of their own", async () => {
+    await show();
+    await userEvent.click(button("New profile"));
+    const dialog = within(screen.getByRole("dialog"));
+    await userEvent.click(dialog.getByRole("button", { name: "Create profile" }));
+    expect(post).not.toHaveBeenCalled();
+
+    await userEvent.type(dialog.getByLabelText("Name"), " Night ");
+    await userEvent.click(dialog.getByRole("radio", { name: "Performance" }));
+    expect(dialog.getByText(/at 50 °C, the fans would run at 70%/)).toBeTruthy();
+    vi.mocked(post).mockResolvedValueOnce({ success: true, profile_id: 2 });
+    await userEvent.click(dialog.getByRole("button", { name: "Create profile" }));
+
+    expect(vi.mocked(post).mock.calls).toEqual([
+      ["/api/modules/fanpilot/profiles", {
+        name: "Night",
+        description: "Custom profile",
+        curve_points: performance.curve_points,
+        hysteresis: 5,
+        safety_threshold: 85,
+        source_sensors: ["CPU Temp"],
+        sensor_mode: "max",
+      }],
+    ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(card(/Performance/).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("open from the group that follows them", async () => {
+    layout.controls = [{ id: 0, fans: ["Fan 1"] }, { id: 1, fans: ["Fan 2"] }];
+    layout.groups = [
+      { name: "CPU", controls: [0], profile_id: 2, color: 0 },
+      { name: "Disks", controls: [1], speed: 25, color: 1 },
+    ];
+    fans.a = { mode: "groups", current_speed_pct: 70, groups: [{ name: "CPU", speed_pct: 70 }, { name: "Disks", speed_pct: 25 }] };
+    await show();
+    expect(card(/Performance/).textContent).toContain("CPU");
+    expect(card(/Silent/).getAttribute("aria-pressed")).toBe("true");
+    await userEvent.click(button("Edit the curve of Performance"));
+    expect(card(/Performance/).getAttribute("aria-pressed")).toBe("true");
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe("another server chosen meanwhile", () => {
+  const goTo = async (id: string) => {
+    await act(async () => useServerStore.setState({ contextServerId: id }));
+    await act(async () => {});
+  };
+
+  it("does not show the mode and speed of the one before", async () => {
+    fans.a = { mode: "manual", current_speed_pct: 20 };
+    const answers = vi.mocked(get).getMockImplementation()!;
+    vi.mocked(get).mockImplementation((async (url: string) => {
+      if (url.includes("/b/status")) throw new Error("API error: 500");
+      return answers(url);
+    }) as typeof get);
+    await show();
+    expect(slider()?.value).toBe("20");
+    await goTo("b");
+    expect(slider()).toBeNull();
+    expect(document.body).not.toHaveTextContent("20%");
+  });
+
+  it("keeps what is being set on it when a command to the one before ends", async () => {
+    let answer = () => {};
+    vi.mocked(post).mockImplementationOnce(
+      () => new Promise((ok) => { answer = () => ok({ success: true }); }) as never
+    );
+    await show();
+    await userEvent.click(button("Manual"));
+    await userEvent.click(button("Apply"));
+    await goTo("b");
+    await userEvent.click(button("Manual"));
+    fireEvent.change(slider()!, { target: { value: "77" } });
+    await act(async () => answer());
+    expect(slider()?.value).toBe("77");
+    expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/^Rack A: /));
+  });
+});
+
+describe("fan groups that are not known yet, or not any more", () => {
+  const inGroups = (...groups: FanGroup[]) => {
+    layout.controls = [1, 2, 3].map((n) => ({ id: n - 1, fans: [`Fan ${n}`] }));
+    layout.groups = groups;
+    fans.a = {
+      mode: "groups", current_speed_pct: null,
+      groups: groups.map((g) => ({ name: g.name, speed_pct: g.speed ?? 62 })),
+    };
+  };
+
+  it("are not shown, or sent back, without the profiles they follow", async () => {
+    inGroups({ name: "CPU", controls: [0, 1], profile_id: 1 }, { name: "Disks", controls: [2], speed: 25 });
+    const answers = vi.mocked(get).getMockImplementation()!;
+    vi.mocked(get).mockImplementation((async (url: string) => {
+      if (url.endsWith("/profiles")) throw new Error("API error: 500");
+      return answers(url);
+    }) as typeof get);
+    await show();
+    expect(screen.queryByRole("listitem", { name: "CPU" })).toBeNull();
+  });
+
+  it("follow a change made from another device", async () => {
+    vi.useFakeTimers();
+    inGroups({ name: "CPU", controls: [0, 1], speed: 60 }, { name: "Disks", controls: [2], speed: 25 });
+    await show();
+    inGroups({ name: "Disks", controls: [2], speed: 90 }, { name: "All else", controls: [0, 1], speed: 35 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.queryByRole("listitem", { name: "CPU" })).toBeNull();
+    expect(screen.getByRole("listitem", { name: "Disks" })).toHaveTextContent("90%");
+    expect(screen.getByRole("listitem", { name: "All else" })).toHaveTextContent("35%");
   });
 });

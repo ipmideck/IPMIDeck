@@ -1,11 +1,11 @@
 import { useCallback, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { LogOut, Menu, MoreVertical, Terminal, Wifi, WifiOff, RotateCw } from "lucide-react";
 import { useCommandStore } from "@/stores/command-store";
 import { useServerStore } from "@/stores/server-store";
 import { useAuthStore } from "@/stores/auth-store";
 import { useConnectionStore, type WSStatus } from "@/stores/connection-store";
+import { toast } from "sonner";
 import { post } from "@/api/client";
 import { cn } from "@/lib/utils";
 import { AnchoredMenu } from "@/components/common/AnchoredMenu";
@@ -80,16 +80,20 @@ export function Header({ title, allServers = false, readout, children }: HeaderP
 
   // Logout (D-11): rendered inside Header so it appears on EVERY page. Gated on
   // authEnabled && authenticated — hidden in open-access mode (nothing to log out of).
-  const navigate = useNavigate();
   const authEnabled = useAuthStore((s) => s.authEnabled);
   const authenticated = useAuthStore((s) => s.authenticated);
 
   async function handleLogout() {
-    // Best-effort: clearing client state + redirecting is correct even if the POST fails
-    // (cookie expires server-side regardless; a 401 here is handled by the interceptor, REVIEWS #6).
-    try { await post("/api/auth/logout"); } catch { /* best-effort */ }
-    useAuthStore.setState({ authenticated: false });
-    navigate("/login", { replace: true });
+    // Only the server can take the session away. Leaving without its answer would look like a
+    // logout and let the next one in. A session that ended by itself has already left.
+    try {
+      await post("/api/auth/logout");
+    } catch {
+      if (useAuthStore.getState().authenticated) toast.error(t("header.logoutFailed"));
+      return;
+    }
+    // A full load, so that nothing about the servers stays in the memory of the tab.
+    window.location.assign("/login");
   }
 
   return (

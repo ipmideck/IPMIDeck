@@ -27,7 +27,7 @@ export interface StageUnit {
 export type Anchor =
   | { unit: string; at: "side" | "front" }
   | { part: string }
-  | { edge: "intake" | "exhaust" };
+  | { edge: Edge };
 
 export interface StageEvents {
   onReady: () => void;
@@ -147,7 +147,7 @@ function forget() {
 }
 
 /** Soft boxes of light around the scene, for the reflections on metal. */
-function studio(): THREE.Scene {
+export function studio(): THREE.Scene {
   const scene = new THREE.Scene();
   const panel = (
     size: [number, number],
@@ -215,7 +215,10 @@ function floorShadow(width: number, depth: number): THREE.Mesh<THREE.PlaneGeomet
   return mesh;
 }
 
-function paintDisplay(canvas: HTMLCanvasElement, { lit, alarm, lines }: StageUnit) {
+export function paintDisplay(
+  canvas: HTMLCanvasElement,
+  { lit, alarm, lines }: Pick<StageUnit, "lit" | "alarm" | "lines">
+) {
   const g = canvas.getContext("2d")!;
   const { width, height } = canvas;
   g.fillStyle = lit ? (alarm ? "#f0920e" : "#2563c9") : "#0b0d10";
@@ -254,6 +257,50 @@ export interface Mark {
 
 const SELECTED = "#2f7bff";
 const POINTED = "#a9d3ff";
+
+export type Edge = "intake" | "exhaust";
+
+/** How far the air is drawn outside a server and over it, in millimetres. */
+const AIR_OUT = 74;
+const AIR_IN = 176;
+
+/**
+ * Arrows of air running from the front to the back, over one end of a server. Millimetres too: `t`
+ * moves them, `level` fades them in and `wide` is the width of the server.
+ */
+const airflow = () =>
+  new THREE.Mesh(
+    new THREE.PlaneGeometry(1, AIR_OUT + AIR_IN).rotateX(-Math.PI / 2),
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      uniforms: {
+        c: { value: new THREE.Color(SELECTED) },
+        bright: { value: new THREE.Color("#8cc2ff") },
+        t: { value: 0 },
+        level: { value: 0 },
+        wide: { value: 1 },
+      },
+      vertexShader: "varying vec2 at; void main(){ at=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }",
+      fragmentShader: `
+        uniform vec3 c; uniform vec3 bright; uniform float t; uniform float level; uniform float wide; varying vec2 at;
+        float chance(float n){ return fract(sin(n*127.1+3.7)*43758.5453); }
+        void main(){
+          float lanes=floor(wide/42.);
+          float lane=floor(at.x*lanes); float r=chance(lane);
+          float along=at.y*${AIR_OUT + AIR_IN}.;
+          float across=abs((fract(at.x*lanes)-.5)*wide/lanes+3.*sin(along/38.+r*6.28+t*1.6));
+          float behind=mod(r*150.+t*(95.+45.*chance(lane+9.))-along,150.);
+          float tail=1.-behind/120.;
+          float line=step(0.,tail)*tail*smoothstep(1.4,0.,across-(.6+1.7*max(tail,0.)));
+          float tip=smoothstep(1.4,0.,across-behind*.55)*step(behind,15.);
+          float ends=smoothstep(0.,.16,at.y)*smoothstep(1.,.74,at.y);
+          gl_FragColor=vec4(mix(c,bright,.75*tip),level*ends*(.13+.87*max(line,tip)));
+          #include <colorspace_fragment>
+        }`,
+    })
+  );
 
 type Outlines = WeakMap<ModelItem, THREE.BufferGeometry[]>;
 
@@ -325,6 +372,8 @@ export class Stage {
   private rack = new THREE.Group();
   private rackShadow: ReturnType<typeof floorShadow> | null = null;
   private serverShadow = floorShadow(482, 700);
+  private air: Record<Edge, ReturnType<typeof airflow>> = { intake: airflow(), exhaust: airflow() };
+  private flowing: Edge[] = [];
   private units = new Map<string, Unit>();
   private layout: RackLayout = layoutRack([]);
   private calm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -528,8 +577,15 @@ export class Stage {
       if (this.disposed || this.wanted !== id || this.opened || this.units.get(id) !== unit) return;
       forget();
       const drawing = drawModel(model);
-      unit.root.add(drawing.root, this.serverShadow);
-      const [width, , depth] = unit.data.spec.size;
+      unit.root.add(drawing.root, this.serverShadow, this.air.intake, this.air.exhaust);
+      const [width, height, depth] = unit.data.spec.size;
+      for (const edge of ["intake", "exhaust"] as const) {
+        const air = this.air[edge];
+        air.renderOrder = 6;
+        air.scale.x = width - 16;
+        air.material.uniforms.wide.value = width - 16;
+        air.position.set(width / 2, height + 3, edge === "intake" ? (AIR_OUT - AIR_IN) / 2 : (AIR_IN - AIR_OUT) / 2 - depth);
+      }
       this.serverShadow.scale.y = (depth + 16) / 700;
       this.serverShadow.position.set(width / 2, -1.6, -depth / 2);
       unit.drawing.root.visible = false;
@@ -563,6 +619,12 @@ export class Stage {
   setGroups(groups: Mark[]) {
     this.groups = groups;
     this.mark("groups", groups);
+  }
+
+  /** Shows the air coming in, or going out, of the open server. */
+  setAir(edges: Edge[]) {
+    this.flowing = edges;
+    this.wake();
   }
 
   highlightPart(id: string | null) {
@@ -619,6 +681,7 @@ export class Stage {
     this.unmark();
     release(this.scene);
     release(this.serverShadow);
+    for (const air of Object.values(this.air)) release(air);
     for (const { picture, display } of this.units.values()) {
       picture.dispose();
       display.dispose();
@@ -736,6 +799,7 @@ export class Stage {
       const { unit, drawing } = this.opened;
       drawing.root.removeFromParent();
       this.serverShadow.removeFromParent();
+      for (const air of Object.values(this.air)) air.removeFromParent();
       unit.drawing.root.visible = true;
       this.opened = null;
     }
@@ -1105,8 +1169,9 @@ export class Stage {
     this.lastTick = now;
     const undressing = this.moveBezels(dt);
     const moving = this.moveCamera(dt) || this.moveUnits(dt) || undressing;
-    const spinning = this.spinUp(dt);
-    // With the fans alone, half the frames are enough.
+    const blowing = this.blow(dt);
+    const spinning = this.spinUp(dt) || blowing;
+    // With the fans and the air alone, half the frames are enough.
     if (moving || this.needed || (spinning && now - this.lastDrawn >= 30)) {
       if (this.pointerAt && this.pointers.size === 0 && this.direction === 0) {
         const { unit, part } = this.hit(...this.pointerAt);
@@ -1197,6 +1262,24 @@ export class Stage {
     }
     // From above the blades are out of sight, under the top of each fan.
     return spinning && this.current.elevation < 80;
+  }
+
+  private blow(dt: number): boolean {
+    if (!this.opened) return false;
+    let blowing = false;
+    const still = this.calm.matches;
+    for (const edge of ["intake", "exhaust"] as const) {
+      const { material, visible } = this.air[edge];
+      const { level, t } = material.uniforms;
+      const goal = this.flowing.includes(edge) && this.progress === 1 ? 1 : 0;
+      level.value = still || Math.abs(goal - level.value) < 0.01 ? goal : mix(level.value, goal, 1 - Math.exp(-dt * 8));
+      if (!still) t.value += dt;
+      this.air[edge].visible = level.value > 0;
+      blowing ||= level.value > 0 && !still;
+      // The last picture without it.
+      if (visible && !this.air[edge].visible) this.needed = true;
+    }
+    return blowing;
   }
 
   private draw(now: number) {

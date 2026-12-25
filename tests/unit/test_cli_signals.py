@@ -24,9 +24,12 @@ from __future__ import annotations
 
 import contextlib
 import signal
+import sys
+import threading
 
 import pytest
 
+import backend.console as console
 import backend.main as main
 
 
@@ -119,3 +122,68 @@ def test_graceful_signal_uses_signal_signal_not_add_signal_handler():
     src = inspect.getsource(main.cli)
     assert ".add_signal_handler(" not in src  # no functional repoint call anywhere in cli()
     assert "signal.signal(" in src  # the cross-platform install IS used
+
+
+# --- the terminal --------------------------------------------------------------------------------
+
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="Linux and macOS signals")
+
+
+@posix_only
+@pytest.mark.parametrize("ignored", [False, True])
+def test_a_closed_terminal_stops_the_app_unless_it_was_told_to_stay(ignored):
+    server = _StubServer()
+    before = signal.getsignal(signal.SIGHUP)
+    try:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN if ignored else signal.SIG_DFL)
+        main._stop_with_the_terminal(
+            main._make_graceful_signal_handler([server]), threading.Event()
+        )
+        if not ignored:
+            assert signal.getsignal(signal.SIGHUP) != signal.SIG_DFL  # or this test dies here
+        signal.raise_signal(signal.SIGHUP)
+        assert server.should_exit is not ignored
+    finally:
+        signal.signal(signal.SIGHUP, before)
+
+
+@posix_only
+def test_the_terminal_shows_what_is_typed_after_the_app_ends(monkeypatch):
+    import os
+    import pty
+    import termios
+    import tty
+
+    ours, theirs = pty.openpty()
+    try:
+        with os.fdopen(os.dup(theirs)) as stdin:
+            monkeypatch.setattr(sys, "stdin", stdin)
+            restore = console.keep_terminal()
+            tty.setcbreak(theirs)
+            assert not termios.tcgetattr(theirs)[3] & termios.ECHO
+            restore()
+            assert termios.tcgetattr(theirs)[3] & termios.ECHO
+    finally:
+        os.close(ours)
+        os.close(theirs)
+
+
+@posix_only
+def test_an_arrow_key_is_not_esc(monkeypatch):
+    import os
+    import pty
+
+    ours, theirs = pty.openpty()
+    try:
+        with os.fdopen(os.dup(theirs)) as stdin:
+            monkeypatch.setattr(sys, "stdin", stdin)
+            os.write(ours, b"\x1b[A")
+            assert console.read_key() == console.IGNORE_KEY
+            os.write(ours, b"192.0.2.5")
+            assert "".join(console.read_key() for _ in range(9)) == "192.0.2.5"
+            os.write(ours, b"\x1b")
+            assert console.read_key() == "\x1b"
+    finally:
+        os.close(ours)
+        os.close(theirs)

@@ -6,8 +6,11 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timezone
+from functools import partial
 
 from backend.core.ipmitool import IpmitoolMissingError
+from backend.core.notifications import notifier
+from backend.core.polling import ServerPolls
 
 logger = logging.getLogger("ipmideck.modules.sensors")
 
@@ -51,6 +54,8 @@ async def _announce_heat(ctx, server_id: str, readings: list[dict]) -> None:
                 sensor=r["name"],
                 message=f"{r['name']} at {r['value']}{r.get('unit') or ''} (>= {_ALERT_AT:.0f})",
                 value=float(r["value"]),
+                code="too_hot",
+                limit=int(_ALERT_AT),
             )
 
 
@@ -79,10 +84,17 @@ async def mark_reachable(ctx, server_id: str, online: bool) -> None:
     await ctx.ws.broadcast_server_status(server_id, online)
 
 
+async def _still_at(ctx, server: dict) -> bool:
+    """False when a read ends after the server was removed or got another address: it says
+    nothing about the machine that is there now."""
+    now = await ctx.db.fetchone("SELECT host FROM servers WHERE id = ?", (server["id"],))
+    return bool(now) and now["host"] == server["host"]
+
+
 async def _poll_one_server(server: dict, key) -> None:
     """Poll a single server's sensors with isolated error handling (PERF-01).
 
-    Runs as one coroutine per server under asyncio.gather so one server's timeout or error
+    Each server has its own task, that the loop does not wait for: one server's timeout or error
     never blocks or delays polling of the others. On failure the server is marked offline and
     placed on a NON-BLOCKING cooldown (no sleep); on success any cooldown is cleared.
     """
@@ -99,6 +111,8 @@ async def _poll_one_server(server: dict, key) -> None:
 
         # Read sensors
         readings = await ctx.ipmi.get_sensor_readings(host, user, pwd)
+        if not await _still_at(ctx, server):
+            return
         now = datetime.now(timezone.utc).isoformat()
 
         # Store in database
@@ -133,20 +147,27 @@ async def _poll_one_server(server: dict, key) -> None:
         await ctx.ws.broadcast_sensor_update(server_id, sensors_dict, now)
 
         await _announce_heat(ctx, server_id, readings)
+        notifier.readings(server_id, readings, _ALERT_AT, _ALERT_OVER_BELOW)
 
         # Success — clear any cooldown so a recovered server resumes polling immediately.
         _next_retry.pop(server_id, None)
 
     except TimeoutError:
+        if not await _still_at(ctx, server):
+            return
         logger.warning("Sensor poll timeout for server %s", server_id)
+        notifier.unreachable(server_id)
         await mark_reachable(ctx, server_id, False)
         # Non-blocking cooldown — skip this server on subsequent cycles until it expires.
         _next_retry[server_id] = time.monotonic() + _COOLDOWN_SECONDS
     except Exception as e:
+        if not await _still_at(ctx, server):
+            return
         # A missing ipmitool was already reported once by the service; a traceback per poll
         # per server would bury that one useful line.
         if not isinstance(e, IpmitoolMissingError):
             logger.exception("Error polling server %s", server_id)
+            notifier.unreachable(server_id)
         await mark_reachable(ctx, server_id, False)
         # Non-blocking cooldown — skip this server on subsequent cycles until it expires.
         _next_retry[server_id] = time.monotonic() + _COOLDOWN_SECONDS
@@ -161,6 +182,8 @@ async def sensor_polling_loop():
     # Init the wake signal inside this loop's event loop. A wake_loop() call before
     # this point is a no-op (best-effort, not load-bearing).
     _wake_event = asyncio.Event()
+    polls = ServerPolls()
+    woken = False
     logger.info("Sensor polling loop started")
 
     while _running:
@@ -180,18 +203,18 @@ async def sensor_polling_loop():
                 from backend.main import auth
                 key = auth.get_encryption_key()
 
-            # Poll all due servers concurrently — one server's timeout/error never blocks the
-            # others (PERF-01). return_exceptions=True so a failing coroutine never cancels the
-            # gather (per-server try/except already isolates failures in _poll_one_server).
-            await asyncio.gather(
-                *(_poll_one_server(s, key) for s in due),
-                return_exceptions=True,
-            )
+            # Not waited for: a server that does not answer never delays the others, nor does its
+            # old address delay the new one.
+            for s in due:
+                polls.start(
+                    f"{s['id']} ({s['host']})", partial(_poll_one_server, s, key), again=woken
+                )
 
         except asyncio.CancelledError:
             logger.info("Sensor polling loop cancelled")
             _running = False
             _wake_event = None
+            await polls.stop()
             return
         except Exception:
             logger.exception("Error in sensor polling loop")
@@ -205,6 +228,10 @@ async def sensor_polling_loop():
             await asyncio.wait_for(_wake_event.wait(), timeout=poll_interval)
         except asyncio.TimeoutError:
             pass
+        except asyncio.CancelledError:
+            await polls.stop()
+            raise
+        woken = _wake_event.is_set()
         _wake_event.clear()
 
 
@@ -216,12 +243,12 @@ async def _resolved_retention_days(db, config) -> int:
     takes effect at the next cleanup pass without a restart or YAML rewrite.
     """
     override = await db.get_config("data.retention_days", default=None)
-    if override:
-        try:
-            return int(override)
-        except ValueError:
-            pass
-    return int(config.data.retention_days)
+    try:
+        days = int(float(override))
+    except (TypeError, ValueError, OverflowError):
+        days = 0
+    # Only what Settings can store: with 0 days the next cleanup would delete every reading.
+    return days if 7 <= days <= 365 else int(config.data.retention_days)
 
 
 async def retention_cleanup_once(db, config) -> int:

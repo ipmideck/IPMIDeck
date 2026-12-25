@@ -75,7 +75,7 @@ class _FakeWS:
         self.alerts: list[dict] = []
         self.status: list[dict] = []
 
-    async def broadcast_alert(self, server_id, severity, sensor, message, value):
+    async def broadcast_alert(self, server_id, severity, sensor, message, value, **_words):
         self.alerts.append({"server_id": server_id, "severity": severity, "value": value})
 
     async def broadcast_fanpilot_status(self, server_id, mode, profile, speed_pct, source_temp):
@@ -90,6 +90,10 @@ class _FakeDB:
 
     async def get_config(self, key, default=None):
         return self._config.get(key, default)
+
+    async def fetchone(self, sql, params=()):
+        # The server as it is right before a write: still driven, on the same machine.
+        return {**_server_row(params[0]), "fanpilot_enabled": 1} if "FROM servers" in sql else None
 
     async def execute(self, sql, params=()):
         self.executed.append((sql, params))

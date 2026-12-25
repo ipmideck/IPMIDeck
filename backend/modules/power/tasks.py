@@ -8,8 +8,8 @@ PowerControlsWidget fell back to "unknown" ("Sconosciuto"). This loop proactivel
 real chassis power state on an interval and broadcasts it, so the snapshot replay on connect
 plus the live broadcasts keep every power widget correct as a single source of truth.
 
-Mirrors ``sensor_polling_loop`` (backend/modules/sensors/tasks.py): per-server concurrent
-poll under ``asyncio.gather`` with isolated error handling, a NON-BLOCKING per-server cooldown
+Mirrors ``sensor_polling_loop`` (backend/modules/sensors/tasks.py): a poll of its own for each
+server with isolated error handling, a NON-BLOCKING per-server cooldown
 so a known-offline BMC is not re-hit every cycle, and a single encryption-key load per cycle.
 """
 
@@ -18,8 +18,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from functools import partial
 
 from backend.core.ipmitool import IpmitoolMissingError
+from backend.core.notifications import notifier
+from backend.core.polling import ServerPolls
 
 logger = logging.getLogger("ipmideck.modules.power")
 
@@ -41,7 +44,7 @@ def forget_server(server_id: str) -> None:
 async def _poll_one_server(server: dict, key) -> None:
     """Poll a single server's chassis power state with isolated error handling.
 
-    Runs as one coroutine per server under ``asyncio.gather`` so one server's timeout or
+    Each server has its own task, that the loop does not wait for: one server's timeout or
     error never blocks polling of the others. On failure the server is placed on a
     NON-BLOCKING cooldown (no sleep); on success any cooldown is cleared. Power state is
     intentionally NOT persisted — it is ephemeral live state broadcast over the WebSocket
@@ -63,6 +66,7 @@ async def _poll_one_server(server: dict, key) -> None:
         # Broadcast (and cache in _last_power for the on-connect snapshot replay). This is
         # the single source of truth consumed by usePowerStore on the frontend.
         await ctx.ws.broadcast_power_status(server_id, status)
+        notifier.power(server_id, status)
 
         # Success — clear any cooldown so a recovered server resumes polling immediately.
         _next_retry.pop(server_id, None)
@@ -85,6 +89,7 @@ async def power_status_loop():
 
     global _running
     _running = True
+    polls = ServerPolls()
     logger.info("Power status polling loop started")
 
     # Poll-then-sleep ordering (matches sensor_polling_loop): the poll block is at the TOP of
@@ -109,17 +114,14 @@ async def power_status_loop():
                 from backend.main import auth
                 key = auth.get_encryption_key()
 
-            # Poll all due servers concurrently — one server's timeout/error never blocks the
-            # others. return_exceptions=True so a failing coroutine never cancels the gather
-            # (per-server try/except already isolates failures in _poll_one_server).
-            await asyncio.gather(
-                *(_poll_one_server(s, key) for s in due),
-                return_exceptions=True,
-            )
+            # Not waited for: a server that does not answer never delays the others.
+            for s in due:
+                polls.start(s["id"], partial(_poll_one_server, s, key))
 
         except asyncio.CancelledError:
             logger.info("Power status polling loop cancelled")
             _running = False
+            await polls.stop()
             return
         except Exception:
             logger.exception("Error in power status polling loop")
@@ -132,4 +134,5 @@ async def power_status_loop():
         except asyncio.CancelledError:
             logger.info("Power status polling loop cancelled")
             _running = False
+            await polls.stop()
             return

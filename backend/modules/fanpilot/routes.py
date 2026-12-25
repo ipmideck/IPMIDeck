@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
@@ -14,8 +15,10 @@ from backend.core.i18n import get_lang, t
 from backend.core.ipmi_service import has_fan_controls, is_fan_capable
 from backend.core.ipmitool import ERROR_CODE as IPMITOOL_MISSING
 from backend.core.ipmitool import known_missing as ipmitool_known_missing
+from backend.core.notifications import notifier
 from backend.modules import get_ctx
 from backend.modules.fanpilot.engine import (
+    MAX_SAFETY_THRESHOLD,
     MAX_SOURCE_SENSORS,
     clean_sensor_names,
     normalize_profile_sensors,
@@ -25,10 +28,12 @@ from backend.modules.fanpilot.tasks import (
     announce_state,
     detection_state,
     get_last_state,
+    return_fans,
     set_groups_state,
     set_last_state,
     start_detection,
     stop_detection,
+    take_fan_lock,
     wake_loop,
 )
 from backend.modules.sensors.tasks import wake_loop as wake_sensor_loop
@@ -53,13 +58,16 @@ def _fan_argv_echo(*results) -> str:
     return "; ".join(echoes)
 
 
-def _has_non_finite(body: BaseModel) -> bool:
-    """True when a profile body carries NaN / Infinity in a number the control loop reads.
+def _bad_numbers(body: BaseModel) -> str | None:
+    """The error for a profile body with a number the control loop cannot use, or None.
+
+    Those are NaN / Infinity, an integer too large to be a float, and a safety limit too high to
+    ever be reached.
 
     The request body is parsed by json.loads, which accepts the bare tokens NaN and Infinity.
     Stored, such a curve cannot be serialised back out (GET answers 500), and a NaN
     comparison is always False, so a NaN safety_threshold would silently disable the safety
-    override. Checked here rather than with a model validator: FastAPI's 422 body echoes the
+    override. An integer that no float can hold raises as soon as it is read. Checked here rather than with a model validator: FastAPI's 422 body echoes the
     rejected input, and a NaN in it cannot be encoded as JSON either.
     """
     values = [
@@ -75,9 +83,14 @@ def _has_non_finite(body: BaseModel) -> bool:
             values.extend(value.values())
         elif isinstance(value, list):
             values.extend(value)
-        elif isinstance(value, float) and not math.isfinite(value):
-            return True
-    return False
+        elif isinstance(value, (int, float)):
+            try:
+                if not math.isfinite(value):
+                    return "invalid_curve_values"
+            except OverflowError:
+                return "invalid_curve_values"
+    limit = getattr(body, "safety_threshold", None)
+    return "invalid_safety_threshold" if limit is not None and limit > MAX_SAFETY_THRESHOLD else None
 
 
 def _load_curve(stored: str):
@@ -89,13 +102,13 @@ def _load_curve(stored: str):
     return json.loads(stored, parse_constant=lambda _token: None)
 
 
-def _non_finite_response(lang: str) -> JSONResponse:
-    return JSONResponse(
-        status_code=422, content={"success": False, "error": t("invalid_curve_values", lang)}
-    )
+def _bad_numbers_response(code: str, lang: str) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"success": False, "error": t(code, lang)})
 
 
 SensorMode = Literal["max", "avg"]
+# SQLite raises when it is asked for a larger number.
+ProfileId = Annotated[int, Field(ge=-(2**63), le=2**63 - 1)]
 
 
 class _SensorFields(BaseModel):
@@ -169,7 +182,7 @@ class FanGroup(_SensorFields):
     name: str = Field(min_length=1, max_length=40)
     controls: list[int]  # empty in the only group of a server: all its fans
     speed: int | None = Field(default=None, ge=0, le=100)
-    profile_id: int | None = None
+    profile_id: ProfileId | None = None
     source_sensors: list[str] | None = None
     sensor_mode: SensorMode | None = None
     hysteresis: float | None = None
@@ -193,9 +206,9 @@ class FanMode(BaseModel):
     model_config = {"populate_by_name": True}
 
     mode: str  # auto, manual, fanpilot, groups
-    profile_id: int | None = None
+    profile_id: ProfileId | None = None
     groups: list[FanGroup] | None = None
-    manual_speed: int | None = Field(default=None, alias="speed")
+    manual_speed: int | None = Field(default=None, alias="speed", ge=0, le=100)
 
 
 # === Profiles ===
@@ -212,8 +225,8 @@ async def list_profiles():
 
 @router.post("/profiles")
 async def create_profile(body: ProfileCreate, lang: str = Depends(get_lang)):
-    if _has_non_finite(body):
-        return _non_finite_response(lang)
+    if bad := _bad_numbers(body):
+        return _bad_numbers_response(bad, lang)
     sensors = body.source_sensors or [body.source_sensor]
     mode = body.sensor_mode or "max"
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
@@ -231,7 +244,7 @@ async def create_profile(body: ProfileCreate, lang: str = Depends(get_lang)):
 
 
 @router.get("/profiles/{profile_id}")
-async def get_profile(profile_id: int, lang: str = Depends(get_lang)):
+async def get_profile(profile_id: ProfileId, lang: str = Depends(get_lang)):
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
     row = await ctx.db.fetchone("SELECT * FROM fan_profiles WHERE id = ?", (profile_id,))
     if not row:
@@ -241,9 +254,9 @@ async def get_profile(profile_id: int, lang: str = Depends(get_lang)):
 
 
 @router.put("/profiles/{profile_id}")
-async def update_profile(profile_id: int, body: ProfileUpdate, lang: str = Depends(get_lang)):
-    if _has_non_finite(body):
-        return _non_finite_response(lang)
+async def update_profile(profile_id: ProfileId, body: ProfileUpdate, lang: str = Depends(get_lang)):
+    if bad := _bad_numbers(body):
+        return _bad_numbers_response(bad, lang)
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
     existing = await ctx.db.fetchone("SELECT is_preset FROM fan_profiles WHERE id = ?", (profile_id,))
     if not existing:
@@ -296,7 +309,7 @@ async def update_profile(profile_id: int, body: ProfileUpdate, lang: str = Depen
 
 
 @router.delete("/profiles/{profile_id}")
-async def delete_profile(profile_id: int, lang: str = Depends(get_lang)):
+async def delete_profile(profile_id: ProfileId, lang: str = Depends(get_lang)):
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
     existing = await ctx.db.fetchone("SELECT is_preset FROM fan_profiles WHERE id = ?", (profile_id,))
     if not existing:
@@ -415,7 +428,7 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
 
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
     server = await ctx.db.fetchone(
-        "SELECT host, username_enc, password_enc, vendor FROM servers WHERE id = ?",
+        "SELECT id, host, username_enc, password_enc, vendor FROM servers WHERE id = ?",
         (server_id,),
     )
     if not server:
@@ -442,6 +455,7 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
     # actual write and owns honesty there (P0-3 loop reaction), so it stays success.
     write_ok = True
     write_detail = ""
+    no_answer = False
     # D-17: the demo service echoes the would-be per-vendor argv here; "" on the real path.
     argv_echo = ""
 
@@ -451,72 +465,104 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
     # never persist a 'manual @ speed' intent the BMC refused (coordinates with the 05-02
     # success-honesty fix). 'auto' clears the speed (NULL); 'fanpilot' leaves speed NULL
     # (fanpilot_profile_id already captures that case).
-    if body.mode == "auto":
-        mode_res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=False, vendor=vendor)
-        write_ok = mode_res is None or mode_res.ok
-        write_detail = "" if write_ok else mode_res.detail
-        argv_echo = _fan_argv_echo(mode_res)
-        if write_ok:
-            await ctx.db.execute(
-                "UPDATE servers SET fanpilot_enabled = 0, "
-                "fan_desired_mode = 'auto', fan_desired_speed = NULL WHERE id = ?",
-                (server_id,),
-            )
-            set_last_state(server_id, "auto")
-    elif body.mode == "manual":
-        speed = body.manual_speed if body.manual_speed is not None else 50
-        mode_res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=True, vendor=vendor)
-        speed_res = await ctx.ipmi.set_fan_speed(host, user, pwd, speed, vendor=vendor)
-        write_ok = (mode_res is None or mode_res.ok) and (speed_res is None or speed_res.ok)
-        argv_echo = _fan_argv_echo(mode_res, speed_res)
-        if not write_ok:
-            # Surface the rejected write's detail; prefer the speed result's message.
-            failed = speed_res if (speed_res is not None and not speed_res.ok) else mode_res
-            write_detail = failed.detail if failed is not None else ""
-        if write_ok:
-            await ctx.db.execute(
-                "UPDATE servers SET fanpilot_enabled = 0, "
-                "fan_desired_mode = 'manual', fan_desired_speed = ? WHERE id = ?",
-                (speed, server_id),
-            )
-            set_last_state(server_id, "manual", speed)
-        # On rejection: do NOT flip to a "manual @ speed" success state — leave the prior
-        # state (and the prior desired intent) so /status and startup-resume reflect
-        # reality, not a write that didn't take effect.
-    elif body.mode == "fanpilot":
-        profile_id = body.profile_id
-        if not profile_id:
-            return {"success": False, "error": t("profile_id_required", lang)}
-        await ctx.db.execute(
-            "UPDATE servers SET fanpilot_enabled = 1, fanpilot_profile_id = ?, "
-            "fan_desired_mode = 'fanpilot', fan_desired_speed = NULL WHERE id = ?",
-            (profile_id, server_id),
-        )
-        # The loop will overwrite `speed_pct` on its first tick; until then the UI
-        # shows '--' which is honest (we don't know yet).
-        set_last_state(server_id, "fanpilot")
-    elif body.mode == "groups":
-        if any(_has_non_finite(g) for g in body.groups or []):
-            return _non_finite_response(lang)
-        layout = await load_layout(ctx.db, server_id, host, vendor)
-        groups = [g.model_dump(exclude_none=True) for g in body.groups or []]
-        if not is_fan_capable(vendor) or not groups_fit(groups, layout["controls"]):
-            return {"success": False, "error": t("fan_groups_invalid", lang)}
-        for profile_id in {g["profile_id"] for g in groups if "profile_id" in g}:
+    half_done = False
+    lock = await take_fan_lock(server_id)  # a write of the loop may be going on
+    if lock is None:
+        return {"success": False, "error": t("ipmi_timeout", lang)}
+    try:
+        # Meanwhile the server may have been removed, or have become another machine: a speed set
+        # on the one it was would stay there with nobody watching it.
+        now = await ctx.db.fetchone("SELECT host, vendor FROM servers WHERE id = ?", (server_id,))
+        if not now or (now["host"], now["vendor"]) != (host, server["vendor"]):
+            return {"success": False, "error": t("server_not_found", lang)}
+        if body.mode == "auto":
+            mode_res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=False, vendor=vendor)
+            write_ok = mode_res is None or mode_res.ok
+            write_detail = "" if write_ok else mode_res.detail
+            no_answer = not write_ok and mode_res.kind == "transient"
+            argv_echo = _fan_argv_echo(mode_res)
+            if write_ok:
+                await ctx.db.execute(
+                    "UPDATE servers SET fanpilot_enabled = 0, "
+                    "fan_desired_mode = 'auto', fan_desired_speed = NULL WHERE id = ?",
+                    (server_id,),
+                )
+                set_last_state(server_id, "auto")
+        elif body.mode == "manual":
+            speed = body.manual_speed if body.manual_speed is not None else 50
+            mode_res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=True, vendor=vendor)
+            speed_res = None
+            if mode_res is None or mode_res.ok:
+                speed_res = await ctx.ipmi.set_fan_speed(host, user, pwd, speed, vendor=vendor)
+            write_ok = (mode_res is None or mode_res.ok) and (speed_res is None or speed_res.ok)
+            argv_echo = _fan_argv_echo(mode_res, speed_res)
+            if not write_ok:
+                # Surface the rejected write's detail; prefer the speed result's message.
+                failed = speed_res if (speed_res is not None and not speed_res.ok) else mode_res
+                write_detail = failed.detail if failed is not None else ""
+                no_answer = failed is not None and failed.kind == "transient"
+            if write_ok:
+                await ctx.db.execute(
+                    "UPDATE servers SET fanpilot_enabled = 0, "
+                    "fan_desired_mode = 'manual', fan_desired_speed = ? WHERE id = ?",
+                    (speed, server_id),
+                )
+                set_last_state(server_id, "manual", speed)
+            # On rejection: do NOT flip to a "manual @ speed" success state — leave the prior
+            # state (and the prior desired intent) so /status and startup-resume reflect
+            # reality, not a write that didn't take effect. A BMC that was on automatic goes back
+            # to it: in manual mode it would hold its last speed with nobody watching. An answer
+            # that got lost counts too: the command may have arrived.
+            half_done = not write_ok and (speed_res is not None or no_answer)
+        elif body.mode == "fanpilot":
+            profile_id = body.profile_id
+            if not profile_id:
+                return {"success": False, "error": t("profile_id_required", lang)}
             if not await ctx.db.fetchone("SELECT 1 FROM fan_profiles WHERE id = ?", (profile_id,)):
                 return {"success": False, "error": t("profile_not_found", lang)}
-        await save_groups(ctx.db, server_id, host, vendor, groups)
-        await ctx.db.execute(
-            "UPDATE servers SET fanpilot_enabled = 1, "
-            "fan_desired_mode = 'groups', fan_desired_speed = NULL WHERE id = ?",
-            (server_id,),
-        )
-        # As for a profile: the loop writes the speeds, and says so once they are accepted.
-        set_groups_state(server_id)
-    else:
-        return {"success": False, "error": f"Invalid mode: {body.mode}"}
+            await ctx.db.execute(
+                "UPDATE servers SET fanpilot_enabled = 1, fanpilot_profile_id = ?, "
+                "fan_desired_mode = 'fanpilot', fan_desired_speed = NULL WHERE id = ?",
+                (profile_id, server_id),
+            )
+            # The loop will overwrite `speed_pct` on its first tick; until then the UI
+            # shows '--' which is honest (we don't know yet).
+            set_last_state(server_id, "fanpilot")
+        elif body.mode == "groups":
+            for group in body.groups or []:
+                if bad := _bad_numbers(group):
+                    return _bad_numbers_response(bad, lang)
+            layout = await load_layout(ctx.db, server_id, host, vendor)
+            groups = [g.model_dump(exclude_none=True) for g in body.groups or []]
+            if not is_fan_capable(vendor) or not groups_fit(groups, layout["controls"]):
+                return {"success": False, "error": t("fan_groups_invalid", lang)}
+            for profile_id in {g["profile_id"] for g in groups if "profile_id" in g}:
+                if not await ctx.db.fetchone("SELECT 1 FROM fan_profiles WHERE id = ?", (profile_id,)):
+                    return {"success": False, "error": t("profile_not_found", lang)}
+            await save_groups(ctx.db, server_id, host, vendor, groups)
+            await ctx.db.execute(
+                "UPDATE servers SET fanpilot_enabled = 1, "
+                "fan_desired_mode = 'groups', fan_desired_speed = NULL WHERE id = ?",
+                (server_id,),
+            )
+            # As for a profile: the loop writes the speeds, and says so once they are accepted.
+            set_groups_state(server_id)
+        else:
+            return {"success": False, "error": f"Invalid mode: {body.mode}"}
 
-    await ctx.db.commit()
+        await ctx.db.commit()
+    except asyncio.CancelledError:
+        # The app is stopping, maybe between the manual mode and the speed: nothing says yet that
+        # this server is driven, so the shutdown would leave it as it is.
+        if body.mode == "manual":
+            await return_fans(ctx, server, wait=False)
+        raise
+    finally:
+        lock.release()
+    if half_done and not ipmitool_known_missing():
+        await return_fans(ctx, server, wait=not no_answer)
+    if write_ok:
+        notifier.fan_mode_changed(server_id)
     if body.mode in ("fanpilot", "groups"):
         # The first tick happens within ~1s instead of up to 30s.
         wake_loop()
@@ -541,7 +587,8 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
     if not write_ok:
         # A write that never reached the BMC because ipmitool is not installed is not a
         # rejection, and saying so would send the operator looking at the wrong machine.
-        code = IPMITOOL_MISSING if ipmitool_known_missing() else "fan_write_rejected"
+        code = "ipmi_timeout" if no_answer else "fan_write_rejected"
+        code = IPMITOOL_MISSING if ipmitool_known_missing() else code
         return {
             "success": False,
             "mode": body.mode,

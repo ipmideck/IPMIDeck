@@ -37,9 +37,9 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
 - **Sessions are bound to the account, and the signing secret can be rotated.** A password change
   ends every session, `ipmideck rotate-session-secret` evicts cookies minted from a copied
   database, and rewriting the account needs the current password.
-- **Setup always leaves the login on, and secrets stay out of the API.** Finishing first-run setup
-  re-enables a switched-off login. The config endpoint no longer returns the session secret, and
-  anonymous callers no longer see `/docs`, `/redoc` or the build version.
+- **Setup always leaves the login on, and nothing is shown before it.** Finishing first-run setup
+  re-enables a switched-off login. The API no longer returns the session secret, the pages load no
+  data before the login, and `/docs`, `/redoc` and the build version need it too.
 - **Login attempts are limited without locking the operator out.** A failed login answers 401,
   credential checks are capped per address (`IPMIDECK_ATTEMPT_LIMIT`, `IPMIDECK_ATTEMPT_WINDOW`),
   a guessed username no longer locks out the real one, and `reset-password` rejects unknown names.
@@ -50,20 +50,23 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
   check the origin, security headers go out on every response, and the session cookie is
   `SameSite=Strict`, with a correct `Secure` flag behind a TLS proxy.
 - **BMC input is validated and bounded.** Host addresses must pass an allow-list (a crafted value
-  could switch off IPMI authentication), BMC responses are size-limited, and changing a server's
-  address requires re-entering its credentials.
-- **Files and exports are locked down.** The container runs unprivileged (uid 1000, volumes
-  adopted on start), the database and `config.yaml` are owner-only, CSV cells cannot run as
-  formulas, and backup archives must be stored like the credentials they contain.
+  could switch off IPMI authentication), requests and BMC responses are size-limited, and changing
+  a server's address requires re-entering its credentials.
+- **Files, exports and backups are locked down.** The container runs unprivileged (uid 1000,
+  volumes adopted on start), the database and `config.yaml` are owner-only, CSV cells cannot run as
+  formulas, and a restore refuses a damaged archive and keeps the files it replaces.
 
 ### Added
 
 - **HTTPS with no manual certificate step.** Set `https: true` (or use the Network card in
   Settings) and restart: a certificate for this machine is generated under `<data_dir>/certs/`.
   If that fails the app starts over plain HTTP and logs why.
-- **See what changed, from inside the app.** The version in the sidebar opens the release
-  history over any page. It ships inside the package, so it works with no network, and security
-  releases are marked.
+- **See what changed, in the app and in the console.** The version in the sidebar opens the
+  release history, which ships inside the package and marks security releases. The console and the
+  log name the running version, and announce a newer one once, with the upgrade command.
+- **Telegram notifications.** Add your bot in **Settings → Notifications** and choose what to hear
+  about: temperatures, fans, silent servers, new log entries, power changes. One message when a
+  problem starts and one when it ends. Off until you set it up.
 - **Update checks, on by default, and a Check now button.** At start-up and once a day IPMIDeck
   asks whether a newer version exists, sending only its name and version; nothing is downloaded.
   Check now and the console `[g]` key ask on demand. Turn it off in **Settings → About → Updates**
@@ -71,10 +74,6 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
 - **ipmitool can be installed from the web UI.** The missing-ipmitool notice has an Install
   button: it runs the package manager when `ipmi.auto_install_ipmitool` is on and IPMIDeck is
   privileged. On Windows it unpacks Dell's ipmitool.exe into the data folder, with no admin rights.
-- **The console names the running version and announces a newer one.** The startup log names
-  the version and where to read what changed. The first time the check finds a newer one, the
-  console says so at any verbosity (or the log, without a console), with the upgrade command for
-  this install.
 - **Updates can be installed from the web UI.** A notice and an Upgrade button open the new
   version's notes with a Download and install button. It backs up the data, updates pip, pipx and
   uv installs and restarts; Docker goes through Watchtower when set up. Otherwise it shows the
@@ -95,9 +94,9 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
   ever passed it to `ipmitool`.
 - **`config.example.yaml` matches the real defaults.** Polling intervals are 30s, and the
   example's `command_timeout: 10` is gone: a real BMC's sensor listing can take about 16 seconds.
-- **The interface is easier to read, and to use by touch or keyboard.** Text is larger, buttons
-  on a phone are finger-sized, the fan curve can be edited from the keyboard, and deleting a
-  server or a fan profile asks first.
+- **The interface is easier to read, and to use by touch or keyboard.** Text and buttons are
+  larger, and deleting asks first. FanPilot fits one screen, shows what each profile would do now,
+  and starts a new one from a curve you pick. The side menu lists your servers by their front.
 - **The command palette's actions do something.** In Ctrl+K, power on, power off, power cycle and
   the built-in fan profiles now act on the current server, whose name is shown. Power off is a
   clean shutdown, and it and the power cycle ask first.
@@ -107,10 +106,10 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
 - **A new Servers page shows and controls every server, also in a 3D rack.** Act on several at once,
   with a clean or forced shutdown. In the rack, full screen if you like, open a server to look
   inside, group its fans, put its bezel on. 25 models from Dell, HPE, IBM and Supermicro are
-  drawn; pick yours when you add a server.
+  drawn; pick yours by its front.
 - **The event log fills by itself, newest first, and its alerts arrive.** It was empty until you
   pressed Refresh, showed the time in place of the sensor, and most new events raised no
-  notification. Alerts now name the server, and a temperature that stays too high is announced once.
+  notification. Alerts name the server, speak your language, and announce a high temperature once.
 - **Fan and power commands act at once, and Manual waits for your speed.** They no longer queue
   behind the periodic readings, which could take over ten seconds on a slow BMC. Choosing Manual
   only opens the slider: the fans change when you press Apply.
@@ -125,18 +124,19 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
   oldest reading and the command log were off by the UTC offset; history chart tooltips showed raw
   UTC, and some browsers wrote midnight as 24:xx.
   ([#16](https://github.com/ipmideck/IPMIDeck/issues/16))
-- **The container can serve HTTPS.** The image now starts through the `ipmideck` command, which
-  sets up the certificate; `https` used to be silently ignored in Docker while the log announced
-  it. The health check follows the scheme actually served.
+- **The container serves HTTPS, restarts cleanly and reports its health.** `https` was silently
+  ignored in Docker. Restarting under host networking no longer trips the single-instance check,
+  and the health check follows the port and the scheme really in use.
 - **Charts, sensor states and fan status show what really happened.** The 1H, 24H and 7D charts were
   empty for sensors with a space in their name, readings past a BMC's limits looked normal, a
   refused fan command was announced as done, and FanPilot could look active after it had stopped.
-- **One bad fan curve no longer stops FanPilot for every server.** An unusable curve, including
-  `NaN` or `Infinity` points, now runs that server's fans at 100% and says why in a notification
-  and the command log, while other servers keep their curves.
-- **The container restarts cleanly and reports its health correctly.** Restarting under host
-  networking no longer trips the single-instance check, and the health check probes the port the
-  app really listens on.
+- **A problem on one server stays on that server.** One that does not answer no longer delays the
+  readings of the others. An unusable fan curve, including `NaN` or `Infinity` points, runs that
+  server's fans at 100% and says why, while the other servers keep their curves.
+- **FanPilot never overrules you, and lets go of the fans when it should.** A mode chosen while it
+  is writing, or on a server just added, stays. The BMC gets the fans back when you delete a
+  server, change its address or vendor, or close the IPMIDeck window. A safety limit above 105 °C
+  is refused.
 - **Open tabs keep working after an upgrade.** The page is now always revalidated, so a browser
   no longer keeps an old copy that asks for files the new version removed ("Failed to fetch
   dynamically imported module"); a tab that still hits one reloads itself once.

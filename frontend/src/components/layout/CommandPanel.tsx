@@ -5,6 +5,7 @@ import { useServerStore } from "@/stores/server-store";
 import { get } from "@/api/client";
 import { cn } from "@/lib/utils";
 import { useDateTimeFormat } from "@/stores/display-prefs-store";
+import { profileName } from "@/modules/fanpilot/profileText";
 import { POWER_LABEL } from "@/modules/power/powerCommand";
 import { Terminal, X } from "lucide-react";
 
@@ -15,6 +16,7 @@ const DETAIL_LABEL: Record<string, Record<string, string>> = {
     auto: "fanpilot.modeAuto",
     manual: "fanpilot.modeManual",
     fanpilot: "fanpilot.modeFanpilot",
+    groups: "fanpilot.modeGroups",
   },
 };
 
@@ -52,8 +54,19 @@ function EntryRow({ entry }: { entry: CommandEntry }) {
   const { t } = useTranslation();
   const { formatTime } = useDateTimeFormat();
   const isError = !!entry.error_message;
+  // What FanPilot writes itself: a curve it cannot use, a safety mode with no answer. The other
+  // errors are the BMC's own words.
+  const [, curveOf] =
+    (entry.result === "held_at_100" && /^Fan curve of profile '(.*)' /.exec(entry.error_message ?? "")) || [];
+  const error = curveOf
+    ? t(`alert.text.${entry.command_detail.includes("(empty)") ? "curve_empty" : "curve_unreadable"}`, {
+        profile: profileName(t, curveOf),
+      })
+    : entry.result === "failsafe_not_applied"
+      ? t("command.result.failsafe_not_applied")
+      : entry.error_message;
   // "manual | raw ..." in demo mode: only the first part is a known word.
-  const [action, ...rest] = (entry.command_detail ?? "").split(" | ");
+  const [action, ...rest] = (curveOf ? "fanpilot" : entry.command_detail ?? "").split(" | ");
   const actionKey = DETAIL_LABEL[entry.command_type]?.[action];
   const detail = [actionKey ? t(actionKey) : action, ...rest].join(" | ");
   const [, failsafe, speed] = /^(failsafe_fixed)_(\d+)$/.exec(entry.result ?? "") ?? [];
@@ -75,7 +88,7 @@ function EntryRow({ entry }: { entry: CommandEntry }) {
       {result && !isError && <div className={cn("mt-0.5", resultTone(entry.result))}>{result}</div>}
       {isError && (
         <div className="mt-1 break-words font-mono text-danger">
-          {entry.error_message}
+          {error}
         </div>
       )}
     </div>

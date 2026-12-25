@@ -29,7 +29,7 @@ export const useEnergyResetStore = create<EnergyResetStore>((set, getState) => (
         set({ hydrated: true });
       }
     } catch {
-      set({ hydrated: true });
+      /* asked again at the next login or reload */
     }
   },
   resetServer: async (serverId: string) => {

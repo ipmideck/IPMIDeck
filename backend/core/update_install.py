@@ -118,6 +118,12 @@ def python_flavor() -> str:
     return "system"
 
 
+def _which(name: str) -> str | None:
+    """shutil.which, without what Windows finds in the current folder: that has a relative path."""
+    found = shutil.which(name)
+    return found if found and os.path.isabs(found) else None
+
+
 def _pip_available() -> bool:
     return importlib.util.find_spec("pip") is not None
 
@@ -175,19 +181,19 @@ def plan_for(
     if kind == "managed":
         return UpdatePlan(False, command=command, reason="system_python")
     if kind == "uv":
-        uv = shutil.which("uv")
+        uv = _which("uv")
         if uv is None:
             return UpdatePlan(False, command=f"uv tool install --force {pin}", reason="tool_missing")
         argv: tuple[str, ...] = (uv, "tool", "install", "--force", pin)
         mechanism = "uv"
         command = f"uv tool install --force {pin}"
     elif _pip_available():
-        argv = (sys.executable, "-m", "pip", "install", "--upgrade", pin)
-        if kind == "user":
-            argv = (*argv[:4], "--user", *argv[4:])
+        # -P: a file left in the folder the app was started from must not run in place of pip.
+        user = ("--user",) if kind == "user" else ()
+        argv = (sys.executable, "-P", "-m", "pip", "install", *user, "--upgrade", pin)
         mechanism = "pip"
-    elif kind == "pipx" and shutil.which("pipx"):
-        argv = (shutil.which("pipx") or "pipx", "install", "--force", pin)
+    elif kind == "pipx" and (pipx := _which("pipx")):
+        argv = (pipx, "install", "--force", pin)
         mechanism = "pipx"
         command = f"pipx install --force {pin}"
     else:
@@ -478,6 +484,7 @@ async def _installed_version() -> str | None:
     try:
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
+            "-P",
             "-c",
             "from importlib.metadata import version; print(version('ipmideck'))",
             stdin=asyncio.subprocess.DEVNULL,

@@ -1,7 +1,10 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Thermometer } from "lucide-react";
+import { InfoTip } from "@/components/common/InfoTip";
+import { Segmented } from "@/components/common/Segmented";
 import type { SensorReading } from "@/stores/sensor-store";
+import { formatNumber } from "@/lib/number";
 import { cn } from "@/lib/utils";
 import { MAX_SOURCE_SENSORS, toggleSensor, type SensorMode } from "@/modules/fanpilot/sourceSensors";
 
@@ -50,8 +53,11 @@ export function SourceSensorPicker({
     <div>
       <fieldset aria-labelledby={`${baseId}-label`}>
         <div className="mb-1 flex items-center justify-between gap-2">
-          <span id={`${baseId}-label`} className="text-sm font-medium">
-            {t("fanpilot.sourceSensors")}
+          <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
+            <span id={`${baseId}-label`}>{t("fanpilot.sourceSensors")}</span>
+            <InfoTip name={t("fanpilot.sourceSensors")}>
+              {t("fanpilot.sourceSensorsHint", { max: MAX_SOURCE_SENSORS })}
+            </InfoTip>
           </span>
           {/* Hidden when offline so it never contradicts the curve editor, which drops its
               live indicator too. */}
@@ -63,7 +69,7 @@ export function SourceSensorPicker({
               {multi && (
                 <span className="font-sans font-medium text-muted-foreground">{modeLabel}</span>
               )}
-              {combinedTemp}°C
+              {formatNumber(combinedTemp)}°C
             </span>
           )}
         </div>
@@ -108,7 +114,7 @@ export function SourceSensorPicker({
                     </span>
                     {online && onServer && value != null && (
                       <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-                        {value}°C
+                        {formatNumber(value)}°C
                       </span>
                     )}
                   </label>
@@ -124,34 +130,13 @@ export function SourceSensorPicker({
           <legend className="mb-1 text-xs font-medium text-muted-foreground">
             {t("fanpilot.sensorMode")}
           </legend>
-          <div className="grid grid-cols-2 gap-0.5 rounded-md border border-input bg-background p-0.5">
-            {MODES.map((m) => (
-              <label
-                key={m.mode}
-                className={cn(
-                  "flex min-h-(--control-min) cursor-pointer items-center justify-center rounded px-2 text-center text-sm text-muted-foreground transition-colors md:min-h-7",
-                  "has-[:checked]:bg-muted has-[:checked]:font-medium has-[:checked]:text-foreground",
-                  "has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring hover:text-foreground"
-                )}
-              >
-                <input
-                  type="radio"
-                  name={`${baseId}-mode`}
-                  value={m.mode}
-                  checked={mode === m.mode}
-                  onChange={() => onChange({ sensors: selected, mode: m.mode })}
-                  className="sr-only"
-                />
-                {t(m.labelKey)}
-              </label>
-            ))}
-          </div>
+          <Segmented
+            options={MODES.map((m) => ({ value: m.mode, label: t(m.labelKey) }))}
+            value={mode}
+            onChange={(next) => onChange({ sensors: selected, mode: next })}
+          />
         </fieldset>
       )}
-
-      <p className="mt-1 text-xs text-muted-foreground">
-        {t("fanpilot.sourceSensorsHint", { max: MAX_SOURCE_SENSORS })}
-      </p>
     </div>
   );
 }

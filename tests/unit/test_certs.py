@@ -60,6 +60,44 @@ def test_certificate_can_be_added_to_a_trust_store(tmp_path):
     assert x509.oid.ExtendedKeyUsageOID.SERVER_AUTH in eku
 
 
+def test_the_certificate_only_vouches_for_this_machine(tmp_path):
+    """Whoever trusted it must not end up trusting any site its key could sign for."""
+    cert_path, _ = generate_self_signed(tmp_path / "certs")
+    exts = _load(cert_path).extensions
+    limits = exts.get_extension_for_class(x509.NameConstraints)
+    san = exts.get_extension_for_class(x509.SubjectAlternativeName).value
+    allowed = {str(entry.value) for entry in limits.value.permitted_subtrees}
+    assert limits.critical
+    assert set(san.get_values_for_type(x509.DNSName)) <= allowed
+    for ip in san.get_values_for_type(x509.IPAddress):
+        assert f"{ip}/{ip.max_prefixlen}" in allowed
+    assert len(allowed) == len(set(san))
+
+
+def test_a_client_that_trusts_it_accepts_it(tmp_path):
+    """The limits are checked by the client: a wrong one would refuse its own certificate."""
+    import contextlib
+    import ssl
+    import threading
+
+    cert_path, key_path = generate_self_signed(tmp_path / "certs")
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(cert_path, key_path)
+    trusting = ssl.create_default_context(cafile=str(cert_path))
+
+    def answer(connection):
+        with contextlib.suppress(OSError):  # the client hangs up as soon as it has checked
+            server.wrap_socket(connection, server_side=True).close()
+
+    for name in ("localhost", "127.0.0.1", socket.gethostname()):
+        ours, theirs = socket.socketpair()
+        thread = threading.Thread(target=answer, args=(theirs,))
+        thread.start()
+        with trusting.wrap_socket(ours, server_hostname=name) as tls:
+            assert tls.version()
+        thread.join(5)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_private_key_is_owner_only(tmp_path):
     _, key_path = generate_self_signed(tmp_path / "certs")

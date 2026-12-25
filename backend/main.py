@@ -8,18 +8,23 @@ import contextlib
 import getpass
 import json
 import logging
+import mimetypes
 import os
 import signal
 import sys
 import threading
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from typing import Annotated
 from urllib.parse import urlsplit
 
 import uvicorn
-from fastapi import Cookie, Depends, FastAPI, WebSocket, WebSocketDisconnect, status
+from fastapi import (
+    Cookie, Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -34,10 +39,12 @@ from backend.core.config import (
     update_server_yaml,
 )
 from backend.core.crypto import _set_secure_permissions
+from backend.core.i18n import DEFAULT, t
 from backend.core.logging_util import suppress_noisy_loggers
 from backend.core.database import Database
 from backend.core.ipmitool import find_ipmitool, report_missing
 from backend.core.modules import ModuleLoader
+from backend.core.notifications import notifier
 from backend.core.update_service import UpdateService
 from backend.core.updates import CHANGELOG_URL, upgrade_command
 from backend.core.websocket import WebSocketManager
@@ -292,7 +299,10 @@ async def lifespan(app: FastAPI):
     # are the ones that get opened this boot. No-op when data/staging/ is absent.
     from backend.api.system_routes import _apply_staging_if_present
     if await _apply_staging_if_present(config):
-        logger.info("Applied restore staging swap on startup")
+        # The settings came back too. Address, port and HTTPS are in use already: those count from
+        # the next start.
+        config = replace(load_config(), server=config.server)
+        logger.info("Backup restored. Its address, port and HTTPS settings count from the next start")
 
     # Connect database
     db = Database(config.data.db_path)
@@ -406,6 +416,12 @@ async def lifespan(app: FastAPI):
         route for route in app.router.routes if id(route) not in routes_before
     )
 
+    # Before the tasks that report to it. Sends nothing until a bot and a chat are configured.
+    try:
+        await notifier.start(db, auth.get_encryption_key())
+    except Exception:  # the fans matter more
+        logger.exception("The Telegram notifications could not start")
+
     # Start module background tasks
     await module_loader.start_background_tasks()
 
@@ -479,7 +495,10 @@ async def lifespan(app: FastAPI):
     # Shutdown
     logger.info("Shutting down...")
     await update_service.stop()
+    await ipmi_service.stop()
     await module_loader.stop_background_tasks()
+    # After the fans are back to their servers: nothing may delay that.
+    await notifier.stop()
     await db.close()
     logger.info("Shutdown complete")
 
@@ -498,6 +517,16 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _refuse_wrong_shape(_request, exc: RequestValidationError):
+    """Say what is wrong with a request without repeating it, as FastAPI does by itself.
+
+    What was sent may be a password, and a NaN in it cannot be written in the answer.
+    """
+    problems = [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": problems})
 
 
 # Methods that can change state. Safe methods are never blocked: a cross-origin GET
@@ -601,11 +630,63 @@ async def _origin_guard(request, call_next):
     return await call_next(request)
 
 
+# Only the app's own files may run. Styles are allowed inline because the charts and the toasts
+# write theirs on the elements.
+_CSP = "; ".join((
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+))
+
+
+# Far more than any page sends. A backup is read by its own route, which wants a login first.
+MAX_BODY_BYTES = 2 * 1024 * 1024
+_ANY_SIZE = "/api/system/restore"
+
+
+class _LimitBody:
+    """Refuse a large request while it arrives: it is read in memory before the login is checked."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] == _ANY_SIZE:
+            return await self.app(scope, receive, send)
+        stated = dict(scope["headers"]).get(b"content-length", b"0")
+        if stated.isdigit() and int(stated) > MAX_BODY_BYTES:
+            refusal = JSONResponse(status_code=413, content={"detail": "Request too large"})
+            return await refusal(scope, receive, send)
+        arrived = 0
+
+        async def counted():
+            nonlocal arrived
+            message = await receive()
+            arrived += len(message.get("body", b""))
+            if arrived > MAX_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="Request too large")
+            return message
+
+        await self.app(scope, counted, send)
+
+
+app.add_middleware(_LimitBody)
+
+
 @app.middleware("http")
 async def _security_headers(request, call_next):
     """Attach defensive response headers to everything the app serves.
 
-    frame-ancestors (plus the legacy X-Frame-Options) keeps the dashboard out of a
+    The content policy lets only the app's own scripts run. Its frame-ancestors (plus the
+    legacy X-Frame-Options) keeps the dashboard out of a
     hostile iframe, which is what turns a stolen click into a power-off. nosniff stops a
     stored sensor string from being re-interpreted as script. no-referrer keeps LAN
     hostnames out of Referer headers sent to third parties.
@@ -615,7 +696,11 @@ async def _security_headers(request, call_next):
     with no way back to http.
     """
     response = await call_next(request)
-    response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+    # The API pages of the demo and debug modes load their code from a public CDN.
+    is_api_page = request.url.path in (app.docs_url, app.redoc_url)
+    response.headers.setdefault(
+        "Content-Security-Policy", "frame-ancestors 'none'" if is_api_page else _CSP
+    )
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
@@ -729,6 +814,7 @@ from backend.api.server_routes import router as server_router
 from backend.api.system_routes import router as system_router
 from backend.api.dashboard_routes import router as dashboard_router
 from backend.api.module_routes import router as module_router
+from backend.api.notification_routes import router as notification_router
 from backend.api.update_routes import network_router as update_network_router
 from backend.api.update_routes import router as update_router
 
@@ -737,6 +823,7 @@ app.include_router(server_router, prefix="/api/servers", tags=["Servers"], depen
 app.include_router(system_router, prefix="/api", tags=["System"])
 app.include_router(dashboard_router, prefix="/api/dashboard", tags=["Dashboard"], dependencies=[Depends(require_auth)])
 app.include_router(module_router, prefix="/api/admin/modules", tags=["Modules"], dependencies=[Depends(require_auth)])
+app.include_router(notification_router, prefix="/api/notifications", tags=["Notifications"], dependencies=[Depends(require_auth)])
 # Version history and cached state only — neither route can reach the network, so both are
 # available unconditionally. The routes that CAN open a socket are registered in lifespan, and
 # only when the configuration allows it.
@@ -802,6 +889,12 @@ def _mount_spa(app: FastAPI) -> None:
 
     # Serve static assets (JS, CSS, images) directly
     if (static_dir / "assets").exists():
+        # Not every Python knows the first, Windows can answer plain text for the others, and
+        # browsers refuse all of them with the wrong type.
+        for kind, ending in (
+            ("image/webp", ".webp"), ("text/javascript", ".js"), ("text/css", ".css"),
+        ):
+            mimetypes.add_type(kind, ending)
         app.mount("/assets", StaticFiles(directory=str(static_dir / "assets")), name="static-assets")
 
     spa_root = static_dir.resolve()
@@ -1046,6 +1139,30 @@ def _make_graceful_signal_handler(server_box: list):
     return _graceful_signal
 
 
+def _stop_with_the_terminal(stop, stopped: threading.Event) -> None:
+    """Closing the terminal stops the app like Ctrl+C: the fans are given back to the servers."""
+    if sys.platform != "win32":
+        # nohup has it ignored, to keep running without the terminal.
+        if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+            signal.signal(signal.SIGHUP, stop)
+        return
+
+    import ctypes
+    from ctypes import wintypes
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    def closing(event: int) -> bool:
+        if event not in (2, 6):  # the window closes, or the computer shuts down
+            return False
+        stop(event, None)
+        # Windows ends the process when this returns, or after about 5 seconds.
+        stopped.wait()
+        return True
+
+    _stop_with_the_terminal.kept = closing  # ctypes does not keep it alive
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(closing, True)
+
+
 def cli():
     parser = _build_arg_parser()
     args = parser.parse_args()
@@ -1158,6 +1275,7 @@ def cli():
         bind_problem,
         browsable_url,
         is_interactive,
+        keep_terminal,
         start_key_listener,
     )
 
@@ -1204,6 +1322,8 @@ def cli():
     _graceful_signal = _make_graceful_signal_handler(server_box)
     signal.signal(signal.SIGTERM, _graceful_signal)
     signal.signal(signal.SIGINT, _graceful_signal)
+    stopped = threading.Event()
+    _stop_with_the_terminal(_graceful_signal, stopped)
 
     # SSL kwargs shared by every restart iteration (recomputed below per-iteration so
     # a persisted https flip is picked up on restart, but cert/key paths rarely change).
@@ -1309,6 +1429,7 @@ def cli():
 
         console = None
         render_thread = None
+        restore_terminal = keep_terminal()
         # Held in a one-element list so the serve loop below can update it: the URL shown by
         # the console is rebuilt on every render, and after a restart with TLS newly enabled
         # a scheme captured once would keep advertising http:// for a server that is no
@@ -1418,6 +1539,9 @@ def cli():
                     host=iter_host,
                     port=iter_port,
                     log_level="info",
+                    # The fans are given back after the open requests end, and one about a server
+                    # that does not answer lasts longer than Docker waits before killing the app.
+                    timeout_graceful_shutdown=2,
                     **cfg_kwargs,
                 )
                 server = _NoSignalServer(uconfig)
@@ -1445,6 +1569,7 @@ def cli():
                     render_thread.join(timeout=5.0)
                     render_thread = None
                 console = None
+                restore_terminal()
                 # 2) Relaunch, PLATFORM-SPLIT (r11): POSIX re-execs in place via os.execv (reliable —
                 #    same PID, controlling terminal inherited); Windows has no true exec() so it prints
                 #    a clear "run `ipmideck start` again" hint and RETURNS (falls through to break) —
@@ -1461,6 +1586,7 @@ def cli():
                 console.stop()  # set _stop → render loop ends, key daemon returns
             if render_thread is not None:
                 render_thread.join(timeout=5.0)
+            restore_terminal()
 
     # asyncio.run() owns the loop on the MAIN thread. The cross-platform _graceful_signal handler
     # (signal.signal, installed above) flips should_exit on Ctrl+C/SIGTERM so serve() returns and the
@@ -1471,6 +1597,8 @@ def cli():
         asyncio.run(_serve_forever())
     except KeyboardInterrupt:
         logger.info("KeyboardInterrupt — %s exiting", APP_NAME)
+    finally:
+        stopped.set()
 
 
 def _persist_logging_level(level: str) -> None:
@@ -1505,19 +1633,23 @@ def _reset_password():
 
         username = input("Username: ")
         password = getpass.getpass("New password: ")
-        if await am.has_user():
-            # F17: update_password reports whether a row actually changed. A
-            # mistyped username matches zero rows, and printing success there
-            # tells an operator mid-incident that a password changed when it
-            # did not.
-            if await am.update_password(username, password):
-                print(f"Password updated for {username}")
+        try:
+            if await am.has_user():
+                # F17: update_password reports whether a row actually changed. A
+                # mistyped username matches zero rows, and printing success there
+                # tells an operator mid-incident that a password changed when it
+                # did not.
+                if await am.update_password(username, password):
+                    print(f"Password updated for {username}")
+                else:
+                    print(f"No user named {username} exists — nothing was updated.")
             else:
-                print(f"No user named {username} exists — nothing was updated.")
-        else:
-            await am.create_user(username, password)
-            print(f"User {username} created")
-        await _db.close()
+                await am.create_user(username, password)
+                print(f"User {username} created")
+        except ValueError as why:  # empty, or too long
+            print(f"{t(str(why), DEFAULT)} — nothing was updated.")
+        finally:
+            await _db.close()
 
     asyncio.run(_do_reset())
 

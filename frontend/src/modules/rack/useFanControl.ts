@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { del, get, post } from "@/api/client";
@@ -7,8 +7,6 @@ import { isFanCapable } from "@/lib/vendors";
 import {
   followedSensors,
   groupsInUse,
-  isWholeGroup,
-  moveFans,
   newGroup,
   settingOf,
   type FanGroup,
@@ -54,21 +52,51 @@ export function useFanControl(server: Server | null, readings: Readings) {
   const [layout, setLayout] = useState<FanLayout | null>(null);
   const [status, setStatus] = useState<CoolingStatus | null>(null);
   const [profiles, setProfiles] = useState<GroupProfile[]>([]);
+  // Names of fans: they stay the same when the server's commands are recognised.
   const [selected, setSelected] = useState<string[]>([]);
   // The temperatures chosen for the fans, instead of those their profile follows.
   const [heat, setHeat] = useState<string[]>([]);
   // As changed on the page. Null: what the chosen fans do now.
   const [edited, setEdited] = useState<FanSetting | null>(null);
   const [editedOthers, setEditedOthers] = useState<FanSetting | null>(null);
+  // The group being changed, by its name. It stays the same while its fans come and go.
+  const [target, setTarget] = useState<string | null>(null);
+  // A new group was asked for, before choosing its fans or with some of another group.
+  const [fresh, setFresh] = useState(false);
+  // The name being typed.
+  const [name, setName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Another server can be opened while an answer is on its way.
+  const openId = useRef(serverId);
+  openId.current = serverId;
+  const stillOpen = () => openId.current === serverId;
+  /** Says which server it is about, once it is no longer the one on the page. */
+  const about = (text: string) => (stillOpen() ? text : `${server?.name}: ${text}`);
 
   const refresh = useCallback(async () => {
     if (!possible) return;
     const base = `/api/modules/fanpilot/${serverId}`;
-    await Promise.all([
-      get<CoolingStatus>(`${base}/status`).then(setStatus),
-      accepted(get<FanLayout>(`${base}/fans`)).then(setLayout),
-    ]).catch(() => { /* what is on the page stays until the next try */ });
+    const mode = get<CoolingStatus>(`${base}/status`).then((status) => {
+      if (stillOpen()) setStatus(status);
+    });
+    const stored = get<{ profiles: (GroupProfile & { source_sensor: string })[] }>(
+      "/api/modules/fanpilot/profiles"
+    ).then(({ profiles }) =>
+      setProfiles(profiles.map((p) => ({
+        ...p,
+        id: String(p.id),
+        source_sensors: profileSensors(p),
+        sensor_mode: profileSensorMode(p),
+      })))
+    );
+    // The groups come after the mode and the profiles they follow: without them they would be
+    // shown, and sent back, at a fixed speed.
+    await Promise.all([accepted(get<FanLayout>(`${base}/fans`)), stored, mode])
+      .then(([fans]) => {
+        if (stillOpen()) setLayout(fans);
+      })
+      .catch(() => { /* what is on the page stays until the next try */ });
   }, [serverId, possible]);
 
   const clear = useCallback(() => {
@@ -76,25 +104,17 @@ export function useFanControl(server: Server | null, readings: Readings) {
     setHeat([]);
     setEdited(null);
     setEditedOthers(null);
+    setTarget(null);
+    setFresh(false);
+    setName(null);
   }, []);
 
   useEffect(() => {
     setLayout(null);
     setStatus(null);
     clear();
-    if (!possible) return;
     void refresh();
-    get<{ profiles: (GroupProfile & { source_sensor: string })[] }>("/api/modules/fanpilot/profiles")
-      .then((data) =>
-        setProfiles(data.profiles.map((p) => ({
-          ...p,
-          id: String(p.id),
-          source_sensors: profileSensors(p),
-          sensor_mode: profileSensorMode(p),
-        })))
-      )
-      .catch(() => { /* a fixed speed can still be set */ });
-  }, [possible, refresh, clear]);
+  }, [refresh, clear]);
 
   const detecting = layout?.detection.running ?? null;
   useEffect(() => {
@@ -109,11 +129,16 @@ export function useFanControl(server: Server | null, readings: Readings) {
     const fans = JSON.parse(names) as string[][];
     if (!possible) return [];
     if (separable) return layout!.controls.map((c) => ({ id: String(c.id), fans: c.fans, control: c.id }));
+    // A click means that fan alone, also before the server has said which commands it has and
+    // before they are recognised. Only a server known to move all its fans together is one choice.
+    if (!layout || layout.supported) return fans.map((names) => ({ id: names[0], fans: names, control: null }));
     return fans.length > 0 ? [{ id: "all", fans: fans.flat(), control: null }] : [];
   }, [names, possible, separable, layout]);
 
-  const chosen = choices.filter((c) => selected.includes(c.id));
+  const chosen = choices.filter((c) => c.fans.some((fan) => selected.includes(fan)));
   const all = chosen.length > 0 && chosen.length === choices.length;
+  /** Which command moves which fan has to be found out before these fans can be set. */
+  const unknown = layout !== null && !separable && !all && (chosen.length > 0 || fresh);
   const controls = chosen.flatMap((c) => (c.control === null ? [] : [c.control]));
 
   const label = (number: number) => t("fanpilot.groupNumber", { number });
@@ -122,14 +147,23 @@ export function useFanControl(server: Server | null, readings: Readings) {
   const now = grouped
     ? groupsInUse(layout, status, profiles, { name: label(1), color: 0 })
     : groupsInUse(layout && { ...layout, groups: [] }, status, profiles, { name: t("rack.otherFans") });
+  /** Groups made before and not in use: the server's own control only puts them aside. */
+  const saved =
+    !grouped && layout?.groups.some((g) => g.color !== undefined)
+      ? groupsInUse(layout, status, profiles, { name: label(1) })
+      : [];
   /** The group some fans are in: without telling the fans apart there is only one. */
   const groupOf = (control: number | null) =>
     grouped ? now.find((g) => control === null || g.controls.includes(control)) : undefined;
+  /** The group being changed. Without it, the chosen fans become a new one. */
+  const group = (grouped && target !== null && now.find((g) => g.name === target)) || null;
+  /** Every fan and no group: one setting for the whole server. */
+  const together = all && !group;
 
   const balanced = profiles.find((p) => p.name === "Balanced") ?? profiles[0];
   /** A curve that works on this server: on the processors when no profile finds its own sensor. */
   const anyProfile = (): FanSetting => {
-    const usable = (p: GroupProfile) => p.source_sensors.every((name) => readings[name]);
+    const usable = (p: GroupProfile) => p.source_sensors.every((sensor) => readings[sensor]);
     const profile = balanced && usable(balanced) ? balanced : profiles.find(usable);
     if (profile) return { profile_id: Number(profile.id) };
     const cpus = [...processorSensors(readings).values()].slice(0, MAX_SOURCE_SENSORS);
@@ -137,11 +171,8 @@ export function useFanControl(server: Server | null, readings: Readings) {
       ? { profile_id: Number(balanced.id), source_sensors: cpus }
       : { speed: 50 };
   };
-  /** For the fans left out, when the server's own control stops: null when they just carry on. */
-  const others: FanSetting | null =
-    status?.mode === "auto" && chosen.length > 0 && !all ? editedOthers ?? anyProfile() : null;
 
-  const doing = groupOf(chosen[0]?.control ?? null);
+  const doing = group ?? groupOf(chosen[0]?.control ?? null);
   const before: FanSetting =
     edited ??
     (doing
@@ -155,6 +186,9 @@ export function useFanControl(server: Server | null, readings: Readings) {
       : "speed" in before
         ? balanced ? { profile_id: Number(balanced.id), source_sensors: heat } : before
         : { ...before, source_sensors: heat };
+  /** The temperatures shown as chosen: those clicked, or those of the group or profile being set. */
+  const following =
+    heat.length > 0 ? heat : (group || edited) && !("speed" in before) ? followedSensors(before, profiles) : [];
   const setSetting = (next: FanSetting) => {
     if ("speed" in next) {
       setHeat([]);
@@ -166,22 +200,91 @@ export function useFanControl(server: Server | null, readings: Readings) {
     setEdited(rest);
   };
 
+  /* --- The groups as they will be --- */
+
+  // From the groups in use, or from the saved ones, which come back with the new one.
+  const base = grouped ? now : saved.length > 0 ? saved : status?.mode === "auto" ? [] : now;
+  const isOthers = (g: FanGroup) => g.color === undefined;
+  const rest = base
+    .filter((g) => g !== group)
+    .map((g) => ({ ...g, controls: g.controls.filter((c) => !controls.includes(c)) }))
+    .filter((g) => g.controls.length > 0);
+  const homeless = (layout?.controls ?? [])
+    .map((c) => c.id)
+    .filter((id) => !controls.includes(id) && !rest.some((g) => g.controls.includes(id)));
+  /** For the fans in no group, when there was nothing of the kind until now. */
+  const others: FanSetting | null =
+    chosen.length > 0 && homeless.length > 0 && !rest.some(isOthers) ? editedOthers ?? anyProfile() : null;
+  const next = newGroup(base, label);
+  const suggested = group?.name ?? next.name;
+  const mine: FanGroup = {
+    name: name?.trim() || suggested,
+    color: group ? group.color : next.color,
+    controls,
+    ...setting,
+  };
+  const withHomeless = (groups: FanGroup[], left: number[], doing: FanSetting): FanGroup[] => {
+    if (left.length === 0) return groups;
+    return groups.some(isOthers)
+      ? groups.map((g) => (isOthers(g) ? { ...g, controls: [...g.controls, ...left].sort((a, b) => a - b) } : g))
+      : [...groups, { name: t("rack.otherFans"), controls: left, ...doing }];
+  };
+  const placed = withHomeless(rest, homeless, others ?? before);
+  // A changed group keeps its place, a new one goes last.
+  const at = group ? base.slice(0, base.indexOf(group)).filter((g) => rest.some((r) => r.name === g.name)).length : placed.length;
+  const result = [...placed.slice(0, at), mine, ...placed.slice(at)];
+  /** A profile changed for these fans only: the server keeps it as a group. */
+  const adapted = "profile_id" in setting && Object.keys(setting).length > 1;
+  const named = (groups: FanGroup[]) => groups.filter((g) => !isOthers(g)).map((g) => g.name);
+  /** Groups that this change leaves without fans. */
+  const gone = together
+    ? adapted ? named(base) : []
+    : chosen.length > 0 ? named(base.filter((g) => g !== group && !rest.some((r) => r.name === g.name))) : [];
+
   /** Chooses these fans and no others, as they are set now. */
   const select = (ids: string[]) => {
     clear();
-    setSelected(ids);
+    setSelected(choices.filter((c) => ids.includes(c.id)).flatMap((c) => c.fans));
+  };
+  const fansOf = (g: FanGroup) =>
+    choices.filter((c) => c.control === null || g.controls.includes(c.control)).flatMap((c) => c.fans);
+  /** Opens a group to change it, with these fans too. */
+  const edit = (g: FanGroup, more: string[] = []) => {
+    clear();
+    setTarget(g.name);
+    setSelected([...new Set([...fansOf(g), ...more])]);
+  };
+  /** A new group, still without fans. */
+  const start = () => {
+    clear();
+    setFresh(true);
+  };
+  /** The chosen fans make a new group; the ones left stay in the old one. */
+  const split = () => {
+    setTarget(null);
+    setName(null);
+    setFresh(true);
   };
   const toggle = (id: string) => {
-    const next = selected.includes(id) ? selected.filter((other) => other !== id) : [...selected, id];
-    setSelected(next);
-    if (next.length === 0) setEdited(null);
+    // The fans in no group are not a group: the one clicked begins one.
+    if (group && isOthers(group)) return select([id]);
+    const chosenNow = chosen.map((c) => c.id);
+    const fans = choices
+      .filter((c) => chosenNow.includes(c.id) !== (c.id === id))
+      .flatMap((c) => c.fans);
+    setSelected(fans);
+    if (group || fresh) return;
+    if (fans.length === 0) setEdited(null);
+    // All the fans of a group and no others are that group.
+    const whole = grouped && now.find((g) => !isOthers(g) && [...fansOf(g)].sort().join() === [...fans].sort().join());
+    if (whole) setTarget(whole.name);
   };
   /** Adds a temperature to those the chosen fans will follow, or takes it away. */
   const toggleHeat = (sensor: string) => {
-    if (heat.includes(sensor)) return setHeat(heat.filter((name) => name !== sensor));
-    if (heat.length < MAX_SOURCE_SENSORS) setHeat([...heat, sensor]);
+    if (following.includes(sensor)) return setHeat(following.filter((other) => other !== sensor));
+    if (following.length < MAX_SOURCE_SENSORS) setHeat([...following, sensor]);
     // With nothing to choose between, the fans are all of them.
-    if (choices.length === 1 && selected.length === 0) setSelected([choices[0].id]);
+    if (choices.length === 1 && chosen.length === 0) setSelected(choices[0].fans);
   };
 
   /** True when the server took it. */
@@ -189,58 +292,44 @@ export function useFanControl(server: Server | null, readings: Readings) {
     setBusy(true);
     try {
       await accepted(post(`/api/modules/fanpilot/${serverId}/mode`, body));
-      toast.success(done);
+      toast.success(about(done));
       await refresh();
       // The next click starts from nothing: another group, if it is on other fans.
-      clear();
+      if (stillOpen()) clear();
       return true;
     } catch (e) {
-      toast.error(refusalText(e, failed));
+      toast.error(about(refusalText(e, failed)));
       return false;
     } finally {
       setBusy(false);
     }
   };
+  const sendGroups = (groups: FanGroup[]) =>
+    send({ mode: "groups", groups }, t("fanpilot.groupsApplied"), t("fanpilot.setModeFailed"));
+  /** One group for the whole server: it needs no telling the fans apart. */
+  const sendOne = (doing: FanSetting) => sendGroups([{ name: t("rack.allFans"), color: 0, controls: [], ...doing }]);
 
   const apply = () => {
-    const adapted = "profile_id" in setting && Object.keys(setting).length > 1;
-    if (all && !adapted) {
-      return "speed" in setting
-        ? send(
-            { mode: "manual", speed: setting.speed },
-            t("fanpilot.manualSpeedSet", { speed: setting.speed }),
-            t("fanpilot.setSpeedFailed")
-          )
-        : send(
-            { mode: "fanpilot", ...setting },
-            t("fanpilot.modeSet", { mode: t("fanpilot.modeFanpilot") }),
-            t("fanpilot.setModeFailed")
-          );
-    }
-    let groups: FanGroup[];
-    if (all) {
-      // One group for the whole server: it needs no telling the fans apart.
-      const { name, color } = now.length === 1 && doing ? doing : { name: t("rack.allFans"), color: 0 };
-      groups = [{ name, color: color ?? 0, controls: [], ...setting }];
-    } else {
-      const base = others ? now.map(({ name, controls: c }) => ({ name, controls: c, ...others })) : now;
-      groups = isWholeGroup(base, controls)
-        ? base
-        : moveFans(base, controls, null, newGroup(base, label)).map((g) =>
-            g.name === t("rack.allFans") ? { ...g, name: t("rack.otherFans") } : g
-          );
-      groups = groups.map((g) => {
-        if (!g.controls.includes(controls[0])) return g;
-        const fresh = newGroup(groups.filter((other) => other !== g), label);
-        return {
-          name: g.name === t("rack.otherFans") ? fresh.name : g.name,
-          color: g.color ?? fresh.color,
-          controls: g.controls,
-          ...setting,
-        };
-      });
-    }
-    return send({ mode: "groups", groups }, t("fanpilot.groupsApplied"), t("fanpilot.setModeFailed"));
+    if (!together) return sendGroups(result);
+    if (adapted) return sendOne(setting);
+    return "speed" in setting
+      ? send(
+          { mode: "manual", speed: setting.speed },
+          t("fanpilot.manualSpeedSet", { speed: setting.speed }),
+          t("fanpilot.setSpeedFailed")
+        )
+      : send(
+          { mode: "fanpilot", ...setting },
+          t("fanpilot.modeSet", { mode: t("fanpilot.modeFanpilot") }),
+          t("fanpilot.setModeFailed")
+        );
+  };
+
+  /** Takes the group being changed away: its fans go with those in no group. */
+  const remove = () => {
+    if (!group) return;
+    const left = withHomeless(now.filter((g) => g !== group), group.controls, settingOf(group));
+    return left.every(isOthers) ? sendOne(settingOf(left[0])) : sendGroups(left);
   };
 
   const backToAuto = () =>
@@ -249,15 +338,14 @@ export function useFanControl(server: Server | null, readings: Readings) {
   const detect = async () => {
     try {
       await accepted(post(`/api/modules/fanpilot/${serverId}/fans/detect`));
-      select([]);
       await refresh();
     } catch (e) {
-      toast.error(refusalText(e, t("fanpilot.detectError.no_answer")));
+      toast.error(about(refusalText(e, t("fanpilot.detectError.no_answer"))));
     }
   };
   const stopDetecting = () =>
     void del(`/api/modules/fanpilot/${serverId}/fans/detect`).catch(() =>
-      toast.error(t("fanpilot.detectError.no_answer"))
+      toast.error(about(t("fanpilot.detectError.no_answer")))
     );
 
   return {
@@ -268,8 +356,36 @@ export function useFanControl(server: Server | null, readings: Readings) {
     profiles,
     choices,
     chosen,
-    all,
+    together,
+    unknown,
     separable,
+    /** Something is being chosen or changed. */
+    choosing: chosen.length > 0 || heat.length > 0 || fresh || group !== null,
+    /** The group being changed, or null for a new one. */
+    group,
+    /** Its fans are no longer the same. */
+    moved: group !== null && [...group.controls].sort().join() !== [...controls].sort().join(),
+    /** A group that has some of the fans chosen for a new one. */
+    touched: group || together ? undefined : chosen.map((c) => groupOf(c.control)).find((g) => g && !isOthers(g)),
+    /** The fans that this change takes out of it. */
+    leaving: group ? fansOf(group).filter((fan) => !chosen.some((c) => c.fans.includes(fan))) : [],
+    /** Another group has the same name. */
+    nameTaken: !together && result.some((g) => g !== mine && g.name === mine.name),
+    name: name ?? suggested,
+    color: mine.color,
+    setName,
+    fansOf,
+    edit,
+    start,
+    split,
+    remove,
+    /** Only a group with others beside it: the fans of the last one have nowhere to go. */
+    removable: group !== null && !isOthers(group) && now.length > 1,
+    gone,
+    /** Groups not in use that this change brings back. */
+    back: saved.length > 0 && chosen.length > 0 && !together ? named(rest) : [],
+    saved,
+    restore: () => sendGroups(saved),
     /** The server reports one fan only: there is nothing to tell apart. */
     oneFan: fanSensors(readings).length === 1,
     /** The groups the fans are divided into; none in the other modes. */
@@ -277,7 +393,9 @@ export function useFanControl(server: Server | null, readings: Readings) {
     groupOf,
     follows: (group: FanGroup) => followedSensors(group, profiles),
     heat,
+    following,
     toggleHeat,
+    usual: anyProfile(),
     clear,
     setting,
     setSetting,

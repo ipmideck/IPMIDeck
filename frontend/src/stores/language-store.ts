@@ -10,7 +10,9 @@
  */
 
 import { create } from "zustand";
+import { put } from "@/api/client";
 import i18n from "@/i18n";
+import { useAuthStore } from "@/stores/auth-store";
 
 interface LanguageState {
   language: string;
@@ -20,10 +22,20 @@ interface LanguageState {
 export const useLanguageStore = create<LanguageState>((set) => ({
   language: i18n.resolvedLanguage ?? i18n.language ?? "en",
   setLanguage: (lng) => {
-    i18n.changeLanguage(lng);
+    void i18n.changeLanguage(lng).then(tellServer);
     set({ language: lng });
   },
 }));
+
+/**
+ * The Telegram notifications are written by the server, in the language chosen here: any save of
+ * their settings carries it. Not before the login, where a refusal would send the user away.
+ */
+function tellServer() {
+  const { loaded, authEnabled, authenticated } = useAuthStore.getState();
+  if (!loaded || (authEnabled && !authenticated)) return;
+  put("/api/notifications/telegram", {}).catch(() => {});
+}
 
 // Keep the mirror in sync when i18next resolves/changes the active language.
 i18n.on("languageChanged", (lng) => useLanguageStore.setState({ language: lng }));

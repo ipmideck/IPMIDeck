@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import i18n from "@/i18n";
 import { notifyUnauthorized } from "@/api/client";
+import { formatNumber } from "@/lib/number";
+import { profileName } from "@/modules/fanpilot/profileText";
 import { useSensorStore } from "@/stores/sensor-store";
 import { useAlertingStore } from "@/stores/alerting-store";
 import { usePowerStore } from "@/stores/power-store";
@@ -99,8 +101,16 @@ export function useWebSocket(): void {
           ) {
             // 04-W3-01: SEL critical/warning alerts. Severity filter — `info` is silently
             // dropped (it stays in the Event Log only). The broadcast wire shape is
-            // { type, server_id, severity, sensor, message, value } (broadcast_alert).
-            const message: string = msg.message || "";
+            // { type, server_id, severity, sensor, message, value, code, words }
+            // (broadcast_alert): with a code, the text is in the reader's language here.
+            const known = `alert.text.${msg.code}`;
+            const message: string = msg.code && i18n.exists(known)
+              ? i18n.t(known, {
+                  value: typeof msg.value === "number" ? formatNumber(msg.value) : msg.value,
+                  ...msg.words,
+                  profile: profileName(i18n.t, msg.words?.profile ?? ""),
+                })
+              : msg.message || "";
             const sensor: string = msg.sensor || "";
             const text = sensor && !message.startsWith(sensor) ? `${sensor}: ${message}` : message;
             // The alert is often about a server other than the one on screen: say which.

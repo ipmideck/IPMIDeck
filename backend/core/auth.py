@@ -30,10 +30,17 @@ SESSION_EXPIRY_SECONDS = 86400  # 24h — fallback default when config supplies 
 MAX_PASSWORD_BYTES = 72
 
 
+def _check_credentials(username: str, password: str) -> None:
+    """Reject an account nobody could log in with. The error is a code of core.i18n."""
+    if not username or not password.strip():
+        raise ValueError("credentials_required")
+    _check_password_length(password)
+
+
 def _check_password_length(password: str) -> None:
-    """Reject a password bcrypt cannot hash, with a message the caller can show."""
+    """Reject a password bcrypt cannot hash. The error is a code of core.i18n."""
     if len(password.encode()) > MAX_PASSWORD_BYTES:
-        raise ValueError(f"Password must be at most {MAX_PASSWORD_BYTES} bytes")
+        raise ValueError("password_too_long")
 
 
 def _positive_int_env(name: str, default: int) -> int:
@@ -371,7 +378,8 @@ class AuthManager:
         return row is not None
 
     async def create_user(self, username: str, password: str) -> None:
-        _check_password_length(password)
+        username = username.strip()
+        _check_credentials(username, password)
         pw_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
         await self.db.execute(
             "INSERT INTO users (username, password_hash) VALUES (?, ?)",
@@ -408,7 +416,7 @@ class AuthManager:
         when it had not. The rowcount is returned rather than raised so callers
         stay simple and decide their own reporting.
         """
-        _check_password_length(new_password)
+        _check_credentials(username, new_password)
         pw_hash = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt()).decode()
         cursor = await self.db.execute(
             "UPDATE users SET password_hash = ? WHERE username = ?",
@@ -430,9 +438,7 @@ class AuthManager:
         committed empty users table.
         """
         username = username.strip()
-        if not username or not password.strip():
-            raise ValueError("Username and password are required")
-        _check_password_length(password)
+        _check_credentials(username, password)
         pw_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
         try:
             await self.db.execute("DELETE FROM users")

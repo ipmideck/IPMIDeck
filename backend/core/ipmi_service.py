@@ -318,6 +318,9 @@ class IPMIService(ABC):
         No-op by default; implementations that keep per-host state override it.
         """
 
+    async def stop(self) -> None:
+        """End what runs in the background, so that nothing keeps a BMC busy at shutdown."""
+
     @abstractmethod
     async def get_sensor_readings(self, host: str, user: str, password: str) -> list[dict]:
         ...
@@ -432,6 +435,8 @@ class LocalIPMIService(IPMIService):
         self.timeout = timeout
         self._host_locks: dict[str, _HostLock] = {}
         self._sensor_lists: dict[str, _SensorList] = {}
+        self._saving: set[asyncio.Task] = set()
+        self._stopping = False
         # Removed when the process ends.
         self._sensor_list_dir: tempfile.TemporaryDirectory | None = None
 
@@ -461,6 +466,15 @@ class LocalIPMIService(IPMIService):
         sem = self._host_locks.get(host)
         if sem is not None and not sem.locked():
             del self._host_locks[host]
+
+    async def stop(self) -> None:
+        """Saving a sensor list can take longer than the app is given to give the fans back."""
+        self._stopping = True
+        saving = set(self._saving)
+        for task in saving:
+            task.cancel()
+        if saving:
+            await asyncio.wait(saving)
 
     async def _exec_capture(
         self, host: str, user: str, password: str, args: list[str]
@@ -571,12 +585,14 @@ class LocalIPMIService(IPMIService):
         if sensors:
             known = self._sensor_lists.setdefault(host, _SensorList())
             known.ids = _sensor_ids(sensors)
-            if time.monotonic() >= known.until:
+            if time.monotonic() >= known.until and not self._stopping:
                 known.until = time.monotonic() + SENSOR_LIST_SECONDS
                 known.path, known.proven = "", False
                 known.saving = asyncio.create_task(
                     self._save_sensor_list(host, user, password, known)
                 )
+                self._saving.add(known.saving)
+                known.saving.add_done_callback(self._saving.discard)
         return sensors
 
     @staticmethod
