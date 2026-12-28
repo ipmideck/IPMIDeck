@@ -51,19 +51,22 @@ const ctx: SettingsCtx = {
   appVersion: null,
 };
 
-/** Renders the enable-auth branch (authEnabled=false) for the given account state. */
-function renderSection(hasUser: boolean) {
+/** Renders the page with the login off, for the given account state, and opens the form. */
+async function renderSection(hasUser: boolean) {
   useAuthStore.setState({
     authEnabled: false,
     authenticated: false,
     hasUser,
     username: null,
   });
-  return render(
+  render(
     <SettingsContext.Provider value={ctx}>
       <SecuritySection headingRef={null} />
     </SettingsContext.Provider>
   );
+  // No empty boxes until the operator asks to turn the login on.
+  expect(document.querySelector("input")).toBeNull();
+  await userEvent.click(enableButton());
 }
 
 /** The current-password input, identified by its label i18n key. */
@@ -98,15 +101,15 @@ afterEach(() => {
   cleanup();
 });
 
-describe("SecuritySection — the approved Current password field (SEC-05 / D2)", () => {
-  it("renders the Current password input when an account already exists", () => {
-    renderSection(true);
+describe("SecuritySection: the Current password field", () => {
+  it("renders the Current password input when an account already exists", async () => {
+    await renderSection(true);
     expect(currentPasswordInput()).not.toBeNull();
   });
 
   it("blocks submission and toasts when an account exists and the field is empty", async () => {
     const user = userEvent.setup();
-    renderSection(true);
+    await renderSection(true);
 
     // Fields are addressed by label, never by position: the form's field
     // ORDER is a UX decision that has already changed once, and a positional
@@ -124,7 +127,7 @@ describe("SecuritySection — the approved Current password field (SEC-05 / D2)"
 
   it("sends current_password when an account exists and the field is filled", async () => {
     const user = userEvent.setup();
-    renderSection(true);
+    await renderSection(true);
 
     await user.type(usernameInput(), "newadmin");
     await user.type(newPasswordInput(), "new-password-value");
@@ -142,7 +145,7 @@ describe("SecuritySection — the approved Current password field (SEC-05 / D2)"
 
   it("does NOT render the field, and does NOT block, when there is no account", async () => {
     const user = userEvent.setup();
-    renderSection(false);
+    await renderSection(false);
 
     // The single approved field must be absent — an account-less instance has no
     // current password, and demanding one would make enabling auth impossible.

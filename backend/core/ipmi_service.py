@@ -64,7 +64,7 @@ def _cap_stream(raw: bytes, host: str, stream: str) -> str:
     """Decode subprocess output, refusing to carry more than the cap downstream."""
     if len(raw) > MAX_OUTPUT_BYTES:
         logger.warning(
-            "Discarded output past %d bytes from %s (%s) — a BMC should never send this much",
+            "Discarded output past %d bytes from %s (%s): a BMC should never send this much",
             MAX_OUTPUT_BYTES, host, stream,
         )
         raw = raw[:MAX_OUTPUT_BYTES]
@@ -818,7 +818,7 @@ def _parse_sdr_elist(output: str) -> list[dict]:
     for line in output.strip().splitlines():
         if len(sensors) >= MAX_SENSOR_ENTRIES:
             logger.warning(
-                "Stopped reading sensors at %d entries — no server reports this many; "
+                "Stopped reading sensors at %d entries: no server reports this many; "
                 "raise MAX_SENSOR_ENTRIES if yours genuinely does",
                 MAX_SENSOR_ENTRIES,
             )
@@ -899,7 +899,7 @@ def _parse_sel(output: str) -> list[dict]:
     for line in output.strip().splitlines():
         if len(events) >= MAX_EVENT_ENTRIES:
             logger.warning(
-                "Stopped reading the event log at %d entries — the hardware ring holds "
+                "Stopped reading the event log at %d entries: the hardware ring holds "
                 "far fewer, so anything past this is not a real log",
                 MAX_EVENT_ENTRIES,
             )

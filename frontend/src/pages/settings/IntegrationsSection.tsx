@@ -13,6 +13,7 @@ import { useSettings } from "./SettingsContext";
 import {
   FieldGroup,
   SectionPanel,
+  SettingGroup,
   SettingRow,
   dangerOutlineBtnClass,
   inputClass,
@@ -85,8 +86,7 @@ function KeyForm({ start, busy, onSave, onCancel }: {
         onChange={(e) => setKey({ ...key, name: e.target.value })}
       />
 
-      <h3 className="mb-3 mt-6 text-sm font-semibold text-foreground">{t("settings.integrations.may")}</h3>
-      <div className="space-y-3">
+      <SettingGroup title={t("settings.integrations.may")}>
         {PERMISSIONS.map((permission) => (
           <SettingRow key={permission} labelId={`key-${permission}`} label={t(`settings.integrations.allow.${permission}`)}>
             <Switch
@@ -96,10 +96,9 @@ function KeyForm({ start, busy, onSave, onCancel }: {
             />
           </SettingRow>
         ))}
-      </div>
+      </SettingGroup>
 
-      <h3 className="mb-3 mt-6 text-sm font-semibold text-foreground">{t("settings.telegram.servers")}</h3>
-      <div className="space-y-3">
+      <SettingGroup title={t("settings.telegram.servers")}>
         <SettingRow labelId="key-all-servers" label={t("settings.telegram.allServers")}>
           <Switch
             checked={key.servers === null}
@@ -109,7 +108,7 @@ function KeyForm({ start, busy, onSave, onCancel }: {
         </SettingRow>
         {key.servers !== null &&
           servers.map(({ id, name }) => (
-            <SettingRow key={id} labelId={`key-server-${id}`} label={name}>
+            <SettingRow key={id} nested labelId={`key-server-${id}`} label={name}>
               <Switch
                 checked={key.servers!.includes(id)}
                 aria-labelledby={`key-server-${id}`}
@@ -117,7 +116,7 @@ function KeyForm({ start, busy, onSave, onCancel }: {
               />
             </SettingRow>
           ))}
-      </div>
+      </SettingGroup>
 
       <div className="mt-6 flex flex-wrap gap-2">
         <button type="submit" className={primaryBtnClass} disabled={busy || !key.name.trim()}>

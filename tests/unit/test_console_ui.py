@@ -1282,7 +1282,7 @@ def test_push_log_accepts_style_and_stores_styled_text():
     assert isinstance(default_entry, Text)
     assert default_entry.plain == "plain default line"
 
-    ui._push_log("Bind set to h:1 — restart required to apply (press r)", style="bold green")
+    ui._push_log("Bind set to h:1, restart required to apply (press r)", style="bold green")
     styled = ui.log_lines[-1]
     assert isinstance(styled, Text)
     assert "bold green" in _span_style_for(styled, "restart required")
@@ -1394,7 +1394,7 @@ def test_show_log_carries_style():
     """_show_log(line, style=...) stores the styled Text (same styling contract as _push_log)."""
     ui, _ = _make_ui()
     ui.view = "sessions"
-    ui._show_log("Bind set to h:1 — restart required to apply (press r)", style="bold green")
+    ui._show_log("Bind set to h:1, restart required to apply (press r)", style="bold green")
     assert ui.view == "log"
     assert "bold green" in _span_style_for(ui.log_lines[-1], "restart required")
 

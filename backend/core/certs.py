@@ -178,7 +178,7 @@ def resolve_tls_files(config) -> tuple[str, str] | None:
     try:
         cert_path, key_path = generate_self_signed(cert_dir)
     except Exception:
-        logger.exception("Could not create a certificate — starting over plain HTTP instead")
+        logger.exception("Could not create a certificate, starting over plain HTTP instead")
         return None
 
     logger.warning(

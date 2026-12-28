@@ -37,20 +37,20 @@ def parse_duration_seconds(value: str | int | None, default: int = 86400) -> int
     if value is None or isinstance(value, bool):
         # bool is an int subclass — reject it explicitly so True/False can't slip through.
         if value is not None:
-            logger.warning("Invalid duration %r — using %ds instead", value, default)
+            logger.warning("Invalid duration %r, using %ds instead", value, default)
         return default
     if isinstance(value, int):
         if value <= 0:
-            logger.warning("Invalid duration %r — using %ds instead", value, default)
+            logger.warning("Invalid duration %r, using %ds instead", value, default)
             return default
         return _clamp_duration(value, value)
     match = _DURATION_RE.match(value.strip().lower())
     if not match:
-        logger.warning("Invalid duration %r — using %ds instead", value, default)
+        logger.warning("Invalid duration %r, using %ds instead", value, default)
         return default
     seconds = int(match.group(1)) * _DURATION_UNITS[match.group(2) or "s"]
     if seconds <= 0:
-        logger.warning("Invalid duration %r — using %ds instead", value, default)
+        logger.warning("Invalid duration %r, using %ds instead", value, default)
         return default
     return _clamp_duration(seconds, value)
 
@@ -59,7 +59,7 @@ def _clamp_duration(seconds: int, written: str | int) -> int:
     """Cap a parsed duration at MAX_DURATION_SECONDS, logging when the cap applies."""
     if seconds > MAX_DURATION_SECONDS:
         logger.warning(
-            "Duration %r exceeds the %d-day maximum — using %ds instead",
+            "Duration %r exceeds the %d-day maximum, using %ds instead",
             written, MAX_DURATION_SECONDS // 86400, MAX_DURATION_SECONDS,
         )
         return MAX_DURATION_SECONDS
@@ -90,7 +90,7 @@ def parse_switch(value: object, name: str) -> bool:
             return True
         if word in _FALSE_WORDS:
             return False
-    logger.warning("Unrecognised value %r for %s — treating it as off", value, name)
+    logger.warning("Unrecognised value %r for %s, treating it as off", value, name)
     return False
 
 
@@ -291,7 +291,7 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
             # the warning says why the file appears to have no effect.
             logger.warning(
                 "%s does not contain settings (its top level is not a set of names and values)"
-                " — ignoring it and using the defaults",
+                ". Ignoring it and using the defaults",
                 path,
             )
             raw = {}

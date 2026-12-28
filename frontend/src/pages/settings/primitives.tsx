@@ -1,4 +1,4 @@
-import { forwardRef, type ReactNode } from "react";
+import { forwardRef, useId, type ReactNode } from "react";
 import { formatNumber } from "@/lib/number";
 import { cn } from "@/lib/utils";
 
@@ -103,12 +103,14 @@ interface SettingRowProps {
   labelId?: string;
   /** Wide controls (selects, inputs) go under the label on a phone; switches stay beside it. */
   wide?: boolean;
+  /** A row of a SettingGroup that only counts because of the one above it. */
+  nested?: boolean;
   children: ReactNode;
 }
 
 /** One setting: what it is on the left, its control on the right, the same in every section. */
-export function SettingRow({ label, hint, htmlFor, labelId, wide, children }: SettingRowProps) {
-  const labelClass = "block text-sm font-medium text-foreground";
+export function SettingRow({ label, hint, htmlFor, labelId, wide, nested, children }: SettingRowProps) {
+  const labelClass = "block text-sm font-medium text-foreground in-data-setting-group:font-normal";
   return (
     <div
       className={cn(
@@ -116,6 +118,7 @@ export function SettingRow({ label, hint, htmlFor, labelId, wide, children }: Se
         wide
           ? "flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-6"
           : "items-center justify-between gap-4 sm:gap-6",
+        nested && "pl-5",
       )}
     >
       <div className="min-w-0 flex-1">
@@ -127,6 +130,17 @@ export function SettingRow({ label, hint, htmlFor, labelId, wide, children }: Se
         {hint && <p className="mt-0.5 max-w-[60ch] text-xs text-muted-foreground">{hint}</p>}
       </div>
       <div className={wide ? "w-full sm:w-80 sm:shrink-0" : "shrink-0"}>{children}</div>
+    </div>
+  );
+}
+
+/** Several settings under one heading: the heading leads, the rows under it are lighter and ruled. */
+export function SettingGroup({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <div role="group" aria-labelledby={id} data-setting-group="" className="mt-8">
+      <h3 id={id} className="border-b border-border pb-2 text-sm font-semibold text-foreground">{title}</h3>
+      <div className="divide-y divide-border/60 *:py-2.5">{children}</div>
     </div>
   );
 }
@@ -151,7 +165,7 @@ export function Field({
 
 /** Standard text input styling shared across sections (consistency). */
 export const inputClass =
-  "w-full rounded-md border border-border bg-background px-3 py-2 text-sm min-h-(--control-min) md:min-h-9 focus-visible:ring-2 focus-visible:ring-ring/40";
+  "w-full rounded-md border border-border bg-background px-3 py-2 text-sm placeholder:text-muted-foreground min-h-(--control-min) md:min-h-9 focus-visible:ring-2 focus-visible:ring-ring/40";
 
 /** Primary action button styling. */
 export const primaryBtnClass =

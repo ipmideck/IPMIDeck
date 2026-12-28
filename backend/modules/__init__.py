@@ -59,6 +59,6 @@ def get_ctx() -> ModuleContext:
     ctx = _ctx_holder["ctx"]
     if ctx is None:
         raise RuntimeError(
-            "ModuleContext not initialized — get_ctx() called before lifespan startup"
+            "ModuleContext not initialized: get_ctx() called before lifespan startup"
         )
     return ctx

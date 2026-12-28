@@ -9,6 +9,7 @@ import { useServerStore } from "@/stores/server-store";
 import { useSettings } from "./SettingsContext";
 import {
   FieldGroup,
+  SettingGroup,
   SettingRow,
   choiceClass,
   dangerOutlineBtnClass,
@@ -155,6 +156,7 @@ export function TelegramSettings() {
               type="password"
               autoComplete="off"
               spellCheck={false}
+              placeholder="123456789:ABC…"
               aria-describedby="telegram-token-hint"
               className={`${inputClass} min-w-0 flex-1 basis-60`}
               value={token}
@@ -225,6 +227,7 @@ export function TelegramSettings() {
             <div className="flex flex-wrap gap-2">
               <input
                 id="telegram-chat"
+                placeholder="123456789"
                 autoComplete="off"
                 spellCheck={false}
                 className={`${inputClass} min-w-0 flex-1 basis-40`}
@@ -283,8 +286,7 @@ export function TelegramSettings() {
           </div>
         )}
 
-        <h3 className="mb-3 mt-8 text-sm font-semibold text-foreground">{t("settings.telegram.what")}</h3>
-        <div className="space-y-4">
+        <SettingGroup title={t("settings.telegram.what")}>
           {KINDS.map((kind) => (
             <SettingRow
               key={kind}
@@ -309,10 +311,9 @@ export function TelegramSettings() {
               onClick={() => void save({ warnings: !s.warnings })}
             />
           </SettingRow>
-        </div>
+        </SettingGroup>
 
-        <h3 className="mb-3 mt-8 text-sm font-semibold text-foreground">{t("settings.telegram.servers")}</h3>
-        <div className="space-y-4">
+        <SettingGroup title={t("settings.telegram.servers")}>
           <SettingRow labelId="telegram-all-servers" label={t("settings.telegram.allServers")}>
             <Switch
               checked={s.servers === null}
@@ -326,7 +327,7 @@ export function TelegramSettings() {
             servers.map(({ id, name }) => {
               const chosen = s.servers!.includes(id);
               return (
-                <SettingRow key={id} labelId={`telegram-server-${id}`} label={name}>
+                <SettingRow key={id} nested labelId={`telegram-server-${id}`} label={name}>
                   <Switch
                     checked={chosen}
                     aria-labelledby={`telegram-server-${id}`}
@@ -343,7 +344,7 @@ export function TelegramSettings() {
                 </SettingRow>
               );
             })}
-        </div>
+        </SettingGroup>
       </>
     );
   }

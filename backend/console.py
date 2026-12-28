@@ -589,7 +589,7 @@ class ConsoleUI:
                     current = None
             if current is not None:
                 action_line = (
-                    f"[bold yellow]Change bind — current: {escape(current)}[/bold yellow]  "
+                    f"[bold yellow]Change bind, current: {escape(current)}[/bold yellow]  "
                     "[dim]→[/dim]  [bold]new:[/bold] "
                     f"[cyan]{escape(self.input_buffer)}[/cyan]   "
                     "[dim](Enter=apply, ESC=cancel, Backspace=del)[/dim]"
@@ -796,7 +796,7 @@ class ConsoleUI:
             # _show_log so the rejection is visible even if 'b' was pressed from a sub-view (the
             # editor REPLACES the action map but the underlying view could be servers/sessions).
             self._show_log(
-                f"Invalid host/port '{self.input_buffer}' — change cancelled", style="bold red"
+                f"Invalid host/port '{self.input_buffer}', nothing changed", style="bold red"
             )
             self._cancel_input()
             return
@@ -806,7 +806,7 @@ class ConsoleUI:
         # "restart required to apply" prompt is unmissable in the scrolling log body. r10: _show_log
         # so the confirmation switches back to the log view (it was hidden behind a sub-view table).
         self._show_log(
-            f"Bind set to {host}:{port} — restart required to apply (press r)", style="bold green"
+            f"Bind set to {host}:{port}, restart required to apply (press r)", style="bold green"
         )
         self._cancel_input()
 
@@ -1044,7 +1044,7 @@ class ConsoleUI:
                             live.refresh()
                             last_frame = frame
                     except Exception:
-                        logger.exception("Console render frame failed — continuing")
+                        logger.exception("Console render frame failed, continuing")
                     time.sleep(0.25)
         finally:
             self.stop()  # remove the DequeLogHandler — restore normal stdout logging

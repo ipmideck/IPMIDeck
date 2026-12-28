@@ -551,7 +551,7 @@ export default function SetupPage() {
                   >
                     {VENDORS.map((v) => (
                       <option key={v.value} value={v.value}>
-                        {`${t(v.labelKey)} — ${t(TIER_LABEL_KEY[v.tier])}`}
+                        {`${t(v.labelKey)} (${t(TIER_LABEL_KEY[v.tier])})`}
                       </option>
                     ))}
                   </select>

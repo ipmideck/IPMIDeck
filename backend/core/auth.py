@@ -191,7 +191,7 @@ class AuthManager:
             # app_secret as canonical, revert to the PBKDF2 key, abort migration.
             logger.warning(
                 "Both encryption.key and app_secret exist but the file key does not "
-                "decrypt existing credentials — keeping app_secret as the canonical key "
+                "decrypt existing credentials. Keeping app_secret as the canonical key "
                 "and aborting the migration. Remove data/encryption.key to retry, or "
                 "investigate a corrupted key file."
             )
@@ -233,7 +233,7 @@ class AuthManager:
                     new_rows.append((s["id"], u_new, p_new))
             except Exception:
                 logger.exception(
-                    "Crypto migration aborted in the decrypt phase — app_secret and the "
+                    "Crypto migration aborted in the decrypt phase: app_secret and the "
                     "*_enc rows are untouched."
                 )
                 raise
@@ -279,7 +279,7 @@ class AuthManager:
                     except OSError:
                         pass
                 logger.exception(
-                    "Crypto migration aborted during the re-encrypt transaction — rolled "
+                    "Crypto migration aborted during the re-encrypt transaction: rolled "
                     "back; .tmp removed; app_secret remains canonical."
                 )
                 raise
@@ -292,7 +292,7 @@ class AuthManager:
                 logger.exception(
                     "Crypto migration: atomic rename failed AFTER the DB commit. The DB "
                     "rows are re-encrypted with the new key and encryption.key.tmp still "
-                    "holds it — on the next boot the dual-exist recovery branch will "
+                    "holds it. On the next boot the dual-exist recovery branch will "
                     "verify and complete the migration, or you can rename the .tmp to "
                     "encryption.key manually. app_secret is intentionally still present."
                 )
@@ -363,7 +363,7 @@ class AuthManager:
         secret = secrets.token_hex(32)
         await self.db.set_config("session_secret", secret)
         self._secret = secret
-        logger.info("Session signing secret rotated — all existing sessions are now invalid")
+        logger.info("Session signing secret rotated: all existing sessions are now invalid")
         return secret
 
     async def is_auth_enabled(self) -> bool:
@@ -693,7 +693,7 @@ class AuthManager:
         of the session secret. Callers are unchanged; only the source of the bytes moved.
         """
         if not self._file_key:
-            raise RuntimeError("AuthManager not initialized — encryption key unavailable")
+            raise RuntimeError("AuthManager not initialized: encryption key unavailable")
         return self._file_key
 
 

@@ -178,7 +178,7 @@ class FanPilotController:
         if st >= self.safety_threshold:
             if not self._safety_active:
                 logger.warning(
-                    "Safety override on %s: temp %.1f°C >= threshold %.1f°C — fans to 100%%",
+                    "Safety override on %s: temp %.1f°C >= threshold %.1f°C, fans to 100%%",
                     self.server_id, st, self.safety_threshold,
                 )
                 self._safety_active = True

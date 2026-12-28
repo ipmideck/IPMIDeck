@@ -17,6 +17,7 @@
  *                             multi-word (contains a space), >3 chars, ASCII letters,
  *                             not in the brand allow-list → failure (Latin scripts).
  *   (f) EMPTY VALUE         — a leaf that is blank where en is not.
+ *   (g) NO LONG DASHES      — interface texts use commas, colons and full stops instead.
  *
  * The language list is read from frontend/src/i18n/languages.ts, so a language added
  * there without a catalog folder (or a folder not registered there) fails too.
@@ -229,6 +230,11 @@ for (const lng of LANGS) {
     if (typeof enVal === "string" && enVal.trim() && typeof val === "string" && !val.trim()) {
       fail(lng, `empty value at ${k}`);
     }
+  }
+
+  // (g) NO LONG DASHES
+  for (const [k, val] of Object.entries(flat)) {
+    if (/[—–]/.test(val)) fail(lng, `long dash at ${k}: "${val}"`);
   }
 
   // (e) ENGLISH LEFTOVER (heuristic) — non-en catalogs only.

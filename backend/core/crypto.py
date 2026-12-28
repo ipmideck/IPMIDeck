@@ -177,14 +177,14 @@ async def migrate_credentials(db, key: bytes, data_dir: Path) -> None:
             # are fixed or re-entered.
             logger.error(
                 "%d stored credential(s) in the old format could not be decrypted, while "
-                "credentials already converted still open with this key — those rows are "
+                "credentials already converted still open with this key: those rows are "
                 "damaged or were written under a different key. Re-enter the BMC credentials "
                 "of the affected server(s). Nothing was changed.",
                 len(stale),
             )
             return
         logger.error(
-            "None of the %d stored credential(s) could be decrypted — leaving them "
+            "None of the %d stored credential(s) could be decrypted, leaving them "
             "untouched. Most often this means encryption.key does not belong to this "
             "database; with a single stored credential it can equally be that one row is "
             "damaged. Nothing was changed either way.",
@@ -194,7 +194,7 @@ async def migrate_credentials(db, key: bytes, data_dir: Path) -> None:
 
     backup_path = await _backup_before_rewrite(db, data_dir)
     if backup_path is None:
-        logger.error("Could not back up the database — stored credentials left unchanged.")
+        logger.error("Could not back up the database, so the stored credentials left unchanged.")
         return
 
     try:
@@ -211,7 +211,7 @@ async def migrate_credentials(db, key: bytes, data_dir: Path) -> None:
         await db.commit()
     except Exception:
         await db.rollback()
-        logger.exception("Re-encrypting stored credentials failed — nothing was changed.")
+        logger.exception("Re-encrypting stored credentials failed, nothing was changed.")
         return
 
     logger.info(
@@ -246,7 +246,7 @@ async def _backup_before_rewrite(db, data_dir: Path) -> Path | None:
         logger.warning(
             "Could not fold the write-ahead log into the database before copying it. The "
             "pre-change copy is still written, but it may be missing the most recent "
-            "changes — treat it as a fallback rather than an exact snapshot.",
+            "changes: treat it as a fallback rather than an exact snapshot.",
             exc_info=True,
         )
     try:

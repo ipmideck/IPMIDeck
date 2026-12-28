@@ -417,7 +417,7 @@ class UpdateService:
                 logger.debug("The update announcement could not be shown", exc_info=True)
             return
         logger.warning(
-            "IPMIDeck %s is available (running %s)%s — %s%s",
+            "IPMIDeck %s is available (running %s)%s: %s%s",
             version,
             VERSION,
             ", a security release" if status.is_security else "",
@@ -456,7 +456,7 @@ class UpdateService:
         if self.running():
             return False
         self._task = asyncio.create_task(self._loop())
-        logger.info("Update checks enabled — checking now and once a day")
+        logger.info("Update checks enabled, checking now and once a day")
         return True
 
     async def stop(self) -> None:

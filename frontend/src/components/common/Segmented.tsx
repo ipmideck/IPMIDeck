@@ -16,8 +16,9 @@ export function Segmented<T extends string>({ options, value, onChange, classNam
       {options.map((option) => (
         <label
           key={option.value}
+          // relative: the hidden radio is absolute, and must not escape the page's scroll area.
           className={cn(
-            "flex min-h-(--control-min) cursor-pointer items-center justify-center rounded px-2 text-center text-sm text-muted-foreground transition-colors md:min-h-7",
+            "relative flex min-h-(--control-min) cursor-pointer items-center justify-center rounded px-2 text-center text-sm text-muted-foreground transition-colors md:min-h-7",
             "has-[:checked]:bg-muted has-[:checked]:font-medium has-[:checked]:text-foreground",
             "has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring hover:text-foreground",
             "has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50"

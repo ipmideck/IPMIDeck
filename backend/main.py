@@ -82,7 +82,7 @@ def _silence_proactor_connreset() -> None:
         try:
             return orig(self, exc)
         except ConnectionResetError:
-            logger.debug("WS/HTTP client dropped (ConnectionReset) — suppressed")
+            logger.debug("WS/HTTP client dropped (ConnectionReset), suppressed")
 
     _ProactorBasePipeTransport._call_connection_lost = _wrap
     _PROACTOR_PATCHED = True
@@ -278,7 +278,7 @@ async def lifespan(app: FastAPI):
         logger.info("%s", credits_line())  # credits via logger (INFO — visible by default, D-04)
 
     if config.demo:
-        logger.info("*** DEMO MODE — no real hardware ***")
+        logger.info("*** DEMO MODE: no real hardware ***")
 
     # Save default config if missing
     data_dir = Path(config.data.db_path).parent
@@ -464,7 +464,7 @@ async def lifespan(app: FastAPI):
     # have to infer it.
     if effective_host not in ("127.0.0.1", "::1", "localhost") and not tls_active:
         logger.warning(
-            "Listening on %s without TLS — session cookies and BMC credentials are sent "
+            "Listening on %s without TLS: session cookies and BMC credentials are sent "
             "in cleartext. Enable https in config.yaml or terminate TLS at a proxy.",
             effective_host,
         )
@@ -474,7 +474,7 @@ async def lifespan(app: FastAPI):
     # the fix is to make sure the operator knows it is open rather than to add a mechanism.
     if not await auth.has_user():
         logger.warning(
-            "No account configured yet — anyone who can reach %s:%d can complete the setup "
+            "No account configured yet: anyone who can reach %s:%d can complete the setup "
             "wizard and claim this instance. Finish first-run setup now.",
             effective_host, effective_port,
         )
@@ -486,9 +486,9 @@ async def lifespan(app: FastAPI):
         report_missing()
     # The running version and where to read what changed, in front of anyone who reads the log —
     # including through `docker logs`, where there is no console header. Sends nothing.
-    logger.info("Version %s — changelog: %s", VERSION, CHANGELOG_URL)
+    logger.info("Version %s, changelog: %s", VERSION, CHANGELOG_URL)
     if config.demo:
-        logger.info("Demo mode active — 6 virtual servers (one per vendor) with simulated data")
+        logger.info("Demo mode active: 6 virtual servers (one per vendor) with simulated data")
 
     yield
 
@@ -941,7 +941,7 @@ def _show_update_available(status, show) -> None:
     """The newer version, where to read about it, and the command that installs it."""
     kind = "security release" if status.is_security else "release"
     show(
-        f"Version {status.latest_version} is available ({kind}) — {status.release_url}",
+        f"Version {status.latest_version} is available ({kind}): {status.release_url}",
         "bold red" if status.is_security else "bold green",
     )
     command = upgrade_command(status.install_method, status.latest_version)
@@ -999,7 +999,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     `ipmideck --host H --port P` all reach the serve path, while `ipmideck reset-password` does not.
     The Docker image runs `ipmideck --host 0.0.0.0 --port 3000 start`, i.e. this same serve path.
     """
-    parser = argparse.ArgumentParser(description=f"{APP_NAME} — IPMI Management Platform")
+    parser = argparse.ArgumentParser(description=f"{APP_NAME}, IPMI management platform")
     # default=None sentinels — lets us detect whether the user explicitly passed
     # --host/--port so config.yaml can supply the value when the flag is absent.
     parser.add_argument("--host", default=None, help="Bind host (default from config.yaml or 0.0.0.0)")
@@ -1022,7 +1022,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("reset-password", help="Reset admin password")
     subparsers.add_parser(
         "rotate-session-secret",
-        help="Rotate the session signing secret — invalidates every existing "
+        help="Rotate the session signing secret: invalidates every existing "
              "session cookie, including any minted from a stolen/copied database",
     )
     return parser
@@ -1295,14 +1295,14 @@ def cli():
     problem = bind_problem(effective_host, effective_port)
     if problem == ADDRESS_UNAVAILABLE:
         print(
-            f"ERROR: {APP_NAME} cannot bind {effective_host}:{effective_port} — "
+            f"ERROR: {APP_NAME} cannot bind {effective_host}:{effective_port}: "
             f"address unavailable or not permitted.",
             file=sys.stderr,
         )
         sys.exit(1)
     if problem == PORT_IN_USE:
         print(
-            f"ERROR: {APP_NAME} refused to start — port {effective_port} is already "
+            f"ERROR: {APP_NAME} refused to start: port {effective_port} is already "
             f"in use on {effective_host} (another instance may be running).",
             file=sys.stderr,
         )
@@ -1435,7 +1435,7 @@ def cli():
             try:
                 update_server_yaml({"host": host, "port": port})
             except Exception as e:
-                logger.warning("Failed to persist bind %s:%d — %s", host, port, e)
+                logger.warning("Failed to persist bind %s:%d: %s", host, port, e)
 
         console = None
         render_thread = None
@@ -1606,7 +1606,7 @@ def cli():
     try:
         asyncio.run(_serve_forever())
     except KeyboardInterrupt:
-        logger.info("KeyboardInterrupt — %s exiting", APP_NAME)
+        logger.info("KeyboardInterrupt, %s exiting", APP_NAME)
     finally:
         stopped.set()
 
@@ -1652,12 +1652,12 @@ def _reset_password():
                 if await am.update_password(username, password):
                     print(f"Password updated for {username}")
                 else:
-                    print(f"No user named {username} exists — nothing was updated.")
+                    print(f"No user named {username} exists. Nothing was updated.")
             else:
                 await am.create_user(username, password)
                 print(f"User {username} created")
         except ValueError as why:  # empty, or too long
-            print(f"{t(str(why), DEFAULT)} — nothing was updated.")
+            print(f"{t(str(why), DEFAULT)}. Nothing was updated.")
         finally:
             await _db.close()
 
@@ -1681,7 +1681,7 @@ def _rotate_session_secret():
         await _db.close()
         print(
             "Session signing secret rotated.\n"
-            "Every existing session cookie is now invalid — including any minted "
+            "Every existing session cookie is now invalid, including any minted "
             "offline from a copied database.\n"
             "All operators must log in again. Restart IPMIDeck if it is running."
         )

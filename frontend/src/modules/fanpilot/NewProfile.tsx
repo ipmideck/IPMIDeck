@@ -115,7 +115,7 @@ export function NewProfile({ profiles, from, readings, online, onCreate, onClose
                 <label
                   key={p.id}
                   className={cn(
-                    "min-w-0 cursor-pointer rounded-lg border p-2.5 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                    "relative min-w-0 cursor-pointer rounded-lg border p-2.5 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
                     p.id === startId ? "border-link bg-link/10" : "border-border hover:bg-muted"
                   )}
                 >

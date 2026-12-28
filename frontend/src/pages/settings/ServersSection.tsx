@@ -376,7 +376,7 @@ export function ServersSection({ headingRef }: ServersSectionProps) {
           <select value={f.vendor} onChange={(e) => set({ ...f, vendor: e.target.value })} className={inputClass}>
             {VENDORS.map((v) => (
               <option key={v.value} value={v.value}>
-                {`${t(v.labelKey)} — ${t(TIER_LABEL_KEY[v.tier])}`}
+                {`${t(v.labelKey)} (${t(TIER_LABEL_KEY[v.tier])})`}
               </option>
             ))}
           </select>

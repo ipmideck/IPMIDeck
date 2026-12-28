@@ -327,7 +327,7 @@ def read_changelog_text(path: Path | None = None) -> str:
     target = path or _CHANGELOG_PATH
     try:
         if target.stat().st_size > _MAX_CHANGELOG_BYTES:
-            logger.warning("Version history at %s is larger than expected — not read", target)
+            logger.warning("Version history at %s is larger than expected, so it was not read", target)
             return ""
         return target.read_text(encoding="utf-8")
     except OSError as exc:
