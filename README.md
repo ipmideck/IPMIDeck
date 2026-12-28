@@ -59,6 +59,18 @@ IPMIDeck is a self-hosted dashboard that connects to your servers' BMC (Baseboar
 - View BMC hardware event log with severity filtering
 - Search, date range filters, export to CSV/JSON
 
+### Alerts on Telegram
+- A message on Telegram when something goes wrong on a server, and one when it is over
+- One switch each for temperatures, other sensors, servers that stop answering, fan control, the
+  event log and power changes, for all your servers or only some
+- Off until you add a bot of your own: see [Telegram notifications](#telegram-notifications)
+
+### Home Assistant, scripts and AI assistants
+- Read your servers from Home Assistant, a script or an AI assistant (MCP). If you allow it, they can
+  also turn servers on and off or choose a fan profile
+- One key for each program, with its own permissions and servers
+- Off until you turn it on: see [Integrations](https://docs.ipmideck.com/en/integrations)
+
 ### Hardware Inventory (FRU)
 - Serial numbers, part numbers, manufacturer info
 - Board, chassis, and product data at a glance
@@ -67,7 +79,8 @@ IPMIDeck is a self-hosted dashboard that connects to your servers' BMC (Baseboar
 - Manage multiple BMCs from a single instance
 - Servers page with the state of every server, and power or fan commands for several at once
 - 3D rack view: open a server to look inside it and read its parts, with the ones out of range in
-  colour. Click fans and a processor to make a group that follows its temperature
+  colour. Click fans, then a processor or the air going in or out, to make a
+  group that follows its temperature
 - 3D models: PowerEdge R510, R610, R620, R630, R710, R720, R730, R740 (also the xd versions) and
   R770, ProLiant DL360 Gen9, DL380p Gen8 and DL380 Gen9, System x3550 M4 and x3650 M4, SuperChassis
   826, 846 and 847, SuperServer 5018D. A switch puts the front bezels on
@@ -222,6 +235,19 @@ Note that whether authentication is enabled is **not** a config-file setting. It
 the database and changed from the Security settings, so write access to `config.yaml` cannot be
 used to turn the login off.
 
+### Telegram notifications
+
+Off until you add a bot of your own in **Settings → Notifications**. Create it with
+[@BotFather](https://t.me/BotFather), paste its token, write to the bot, then press
+**Find my chat**. Messages go only to `api.telegram.org`.
+[All the alerts and what they send](https://docs.ipmideck.com/en/telegram).
+
+### Integrations
+
+Off until you turn them on in **Settings → Integrations**. Make one key for each program and choose
+what it may do; **How to connect** gives you the lines to copy. From outside your network use a VPN
+such as Tailscale, and never expose the port to the internet.
+
 ### Update checks
 
 IPMIDeck can tell you when a newer version has been published. The check is **on by default**:
@@ -370,9 +396,9 @@ ipmideck/
 ├── backend/
 │   ├── main.py              # FastAPI app + lifespan + CLI entry point
 │   ├── console.py           # interactive TTY operator console
-│   ├── core/                # database, auth, crypto, config, branding, events,
-│   │                        #   websocket, modules (loader), ipmi_service, ipmi_demo
-│   ├── api/                 # auth / server / dashboard / system / module routes
+│   ├── core/                # database, auth, crypto, config, branding, events, websocket,
+│   │                        #   modules (loader), notifications, ipmi_service, ipmi_demo
+│   ├── api/                 # auth / server / dashboard / system / module / … routes
 │   ├── models/              # Pydantic schemas
 │   ├── modules/             # self-contained feature modules
 │   │   │                    #   (manifest + routes + tasks + migrations each)
@@ -425,10 +451,11 @@ ipmideck/
 - BMC passwords are never placed on the command line — `ipmitool` reads them from the environment
   (`-E` / `IPMITOOL_PASSWORD`), so they never appear in `ps`
 - No telemetry, no analytics, no accounts, no licence checks. The only connection IPMIDeck makes
-  on its own initiative is IPMI to the BMCs you configure. The single exception is the optional
-  update check, which is presented during setup and can be switched off outright
-  (`updates.enabled: false`) — see [Update checks](#update-checks). There is no HTTP client in
-  the runtime dependencies: check `pyproject.toml`, or run `tcpdump`
+  on its own initiative is IPMI to the BMCs you configure. There are two exceptions. The optional
+  update check is presented during setup and can be switched off outright
+  (`updates.enabled: false`) — see [Update checks](#update-checks). Telegram notifications are off
+  until you add a bot: see [Telegram notifications](#telegram-notifications). There is no HTTP
+  client in the runtime dependencies: check `pyproject.toml`, or run `tcpdump`
 - Fully offline capable — an air-gapped install works, including the in-app version history,
   which is read from a file shipped inside the package rather than fetched
 - ipmitool arguments are passed as a list, never through a shell (no shell-injection surface)
@@ -496,11 +523,11 @@ container whose `command:` is overridden to run `uvicorn` directly serves cleart
 configuration reads. The startup log always states the scheme it actually came up on, and says
 so explicitly when `https` is on but no certificate reached the server.
 
-**Your browser will show a security warning the first time.** Nobody signed the certificate —
-there is no certificate authority involved — so the browser cannot vouch for *who* you are
-talking to. The traffic is encrypted either way; only the identity is unverified. On a LAN
-you can click through ("Advanced" → "Proceed"), or remove the warning for good by importing
-the certificate:
+**Your browser will show a security warning the first time.** The certificate signed itself, so
+the browser cannot vouch for *who* you are talking to. The traffic is encrypted either way; only
+the identity is unverified. On a LAN you can click through ("Advanced" → "Proceed"), or remove the
+warning for good by importing the certificate. It is valid only for the names and addresses of this
+machine, so importing it does not let it stand in for any other site:
 
 | Platform | How |
 |---|---|
