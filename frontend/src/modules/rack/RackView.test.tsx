@@ -83,6 +83,7 @@ async function pickModel(name: RegExp) {
 }
 const editor = (name: string) => screen.queryByRole("heading", { name });
 const groupName = () => screen.getByLabelText("Group name") as HTMLInputElement;
+const othersSetting = () => screen.getByLabelText("What Other fans follows") as HTMLSelectElement;
 const sent = () => vi.mocked(post).mock.calls;
 const pick = (part: string) => act(async () => (scene.events as StageEvents).onPickPart(part));
 const wideScreen = (wide: boolean) =>
@@ -246,6 +247,42 @@ describe("Fans of the open server", () => {
     ]);
   });
 
+  it("does not bring back in silence a speed that was for all the fans", async () => {
+    layout.groups = [{ name: "All fans", color: 0, controls: [], speed: 27 }];
+    await show("a");
+    await pick("fan-2");
+    expect(othersSetting().value).toBe("7");
+    await userEvent.click(button("Create group"));
+    expect(sent()[0][1]).toEqual({
+      mode: "groups",
+      groups: [
+        { name: "Other fans", controls: [0, 2], profile_id: 7 },
+        { name: "Group 1", color: 0, controls: [1], speed: 50 },
+      ],
+    });
+  });
+
+  it.each([
+    ["the speed set by hand", "manual", []],
+    ["the only setting of the server", "groups", [{ name: "All fans", color: 0, controls: [], speed: 50 }]],
+    ["their own setting", "groups", [{ name: "Other fans", controls: [0, 1, 2], speed: 50 }]],
+  ])("shows what the other fans will do before anything is saved: %s", async (_what, now, groups) => {
+    mode = now;
+    layout.groups = groups;
+    await show("a");
+    await pick("fan-2");
+    expect(othersSetting().value).toBe("fixed");
+    await userEvent.selectOptions(othersSetting(), "7");
+    await userEvent.click(button("Create group"));
+    expect(sent()[0][1]).toEqual({
+      mode: "groups",
+      groups: [
+        { name: "Other fans", controls: [0, 2], profile_id: 7 },
+        { name: "Group 1", color: 0, controls: [1], speed: 50 },
+      ],
+    });
+  });
+
   it("chooses only the fan clicked before the fans are recognised, and keeps it while they are", async () => {
     const { controls } = layout;
     layout.controls = [];
@@ -391,7 +428,9 @@ describe("Fans of the open server", () => {
     await userEvent.click(button(/Group 1.*Fan 1, Fan 2/));
     expect(editor("Edit Group 1")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Make a new group" })).toBeNull();
+    expect(editor("Other fans")).toBeNull();
     await pick("fan-2");
+    expect(othersSetting().value).toBe("7");
     expect(editor("Edit Group 1")).toBeTruthy();
     // The name of another group is refused.
     await userEvent.clear(groupName());
@@ -446,14 +485,43 @@ describe("Fans of the open server", () => {
       mode: "groups",
       groups: [{ name: "Other fans", controls: [0, 1], profile_id: 7 }, { name: "Group 2", color: 1, controls: [2], speed: 30 }],
     });
+    // With no fans outside the groups, they follow a profile and not the speed of the deleted one.
+    cleanup();
+    layout.groups = [{ name: "Group 1", color: 0, controls: [0, 1], speed: 40 }, { name: "Group 2", color: 1, controls: [2], speed: 30 }];
+    await show("a");
+    await userEvent.click(button(/Group 1.*Fan 1/));
+    await userEvent.click(button("Delete group"));
+    expect(screen.getByRole("alert").textContent).toMatch(/Its fans go to Other fans \(Balanced\)/);
+    let answer = (_: unknown) => {};
+    vi.mocked(post).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    await userEvent.click(button("Delete group"));
+    expect(button("Applying…").disabled).toBe(true);
+    await act(async () => answer({ success: true }));
+    expect(sent().pop()![1]).toEqual({
+      mode: "groups",
+      groups: [{ name: "Group 2", color: 1, controls: [2], speed: 30 }, { name: "Other fans", controls: [0, 1], profile_id: 7 }],
+    });
     // Without other groups, all the fans are together.
     cleanup();
     layout.groups = twoGroups();
     await show("a");
     await remove(/Group 1.*Fan 1/);
-    expect(sent()[1][1]).toEqual({
+    expect(sent().pop()![1]).toEqual({
       mode: "groups", groups: [{ name: "All fans", color: 0, controls: [], profile_id: 7 }],
     });
+  });
+
+  it("saves a group whose deletion was only asked about, and says so on the button pressed", async () => {
+    mode = "groups";
+    layout.groups = [{ name: "Group 1", color: 0, controls: [0, 1], speed: 40 }, { name: "Group 2", color: 1, controls: [2], speed: 30 }];
+    await show("a");
+    await userEvent.click(button(/Group 1.*Fan 1/));
+    await userEvent.click(button("Delete group"));
+    vi.mocked(post).mockReturnValueOnce(new Promise(() => {}));
+    await userEvent.click(button("Save changes"));
+    expect(button("Applying…").disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("starts a group from its button, and Escape closes it before the server", async () => {

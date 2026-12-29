@@ -6,6 +6,7 @@ import { InlineConfirm } from "@/components/common/InlineConfirm";
 import { cn } from "@/lib/utils";
 import { GroupMark } from "@/modules/fanpilot/GroupMark";
 import { FIELD, GroupForm, GroupSetting } from "@/modules/fanpilot/GroupSetting";
+import { settingText } from "@/modules/fanpilot/profileText";
 import { BUTTON, FanTiles, Recognition } from "@/modules/rack/FanControls";
 import type { Readings } from "@/modules/rack/partReadings";
 import type { FanControlState } from "@/modules/rack/useFanControl";
@@ -207,12 +208,15 @@ export function GroupEditor({ control, readings, online, followable, folded, onF
         {control.removable &&
           (deleting ? (
             <InlineConfirm
-              confirmLabel={t("rack.deleteGroup")}
+              confirmLabel={t(busy ? "fanpilot.applying" : "rack.deleteGroup")}
               onConfirm={() => void control.remove()}
               onCancel={() => setDeleting(false)}
               disabled={!online || busy}
             >
-              {t("rack.deleteGroupConfirm", { name: group?.name, others: t("rack.otherFans") })}
+              {t("rack.deleteGroupConfirm", {
+                name: group?.name,
+                others: `${t("rack.otherFans")} (${settingText(t, control.afterRemoval, control.profiles)})`,
+              })}
             </InlineConfirm>
           ) : (
             <button
@@ -239,12 +243,15 @@ export function GroupEditor({ control, readings, online, followable, folded, onF
           )}
           <button
             type="button"
-            onClick={() => void control.apply()}
+            onClick={() => {
+              setDeleting(false);
+              void control.apply();
+            }}
             disabled={!online || busy || chosen.length === 0 || control.nameTaken}
             title={!online ? t("header.backendDisconnected") : undefined}
             className={cn(BUTTON, PRIMARY, "w-full font-semibold md:min-h-10")}
           >
-            {t(busy ? "fanpilot.applying" : together ? "fanpilot.apply" : group ? "rack.saveChanges" : "rack.createGroup")}
+            {t(busy && !deleting ? "fanpilot.applying" : together ? "fanpilot.apply" : group ? "rack.saveChanges" : "rack.createGroup")}
           </button>
           {coloured && control.moved && chosen.length > 0 && (
             <button

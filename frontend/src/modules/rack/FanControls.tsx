@@ -165,7 +165,7 @@ export function FanList({ control, readings, online, onEdit }: {
       </div>
       {leaving && status?.mode !== "auto" && (
         <InlineConfirm
-          confirmLabel={t("rack.backToAuto")}
+          confirmLabel={t(control.busy ? "fanpilot.applying" : "rack.backToAuto")}
           onConfirm={() => void control.backToAuto().then((done) => done && setLeaving(false))}
           onCancel={() => setLeaving(false)}
           disabled={!online || control.busy}

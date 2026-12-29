@@ -314,6 +314,16 @@ async def _reading(db, name, value, status="ok") -> None:
     await db.commit()
 
 
+async def _fan9(db, age=0) -> None:
+    """A reading of a fan that no single command moves."""
+    await db.execute(
+        "INSERT INTO sensor_readings (server_id, sensor_name, sensor_type, value, unit, status, "
+        "timestamp) VALUES (?, 'Fan9', 'fan', 2400, 'RPM', 'ok', datetime('now', ?))",
+        (SERVER, f"-{age} seconds"),
+    )
+    await db.commit()
+
+
 async def _profile(db, sensor="CPU 1", points=((40, 20), (80, 100)), safety=85) -> int:
     await db.execute(
         "INSERT INTO fan_profiles (name, curve_points, source_sensor, safety_threshold) "
@@ -342,15 +352,93 @@ async def test_each_group_gets_its_own_speed(rig):
                {"name": "Disks", "controls": [2], "speed": 25})
     await _tick(db)
     assert bmc.manual and bmc.speed == {"Fan1": 60, "Fan2": 60, "Fan3": 25}
-    # First every fan at the fastest speed, for any fan no single command moves; then each its own.
-    assert bmc.writes == ["manual", 60, {0: 60, 1: 60, 2: 25}]
+    # One command per fan, and none for all of them: the slow ones would jump up and come back.
+    assert bmc.writes == ["manual", {0: 60}, {1: 60}, {2: 25}]
     assert ws.status[-1]["mode"] == "groups" and ws.status[-1]["hot"] is False
     assert ws.status[-1]["groups"] == [
         {"name": "CPU", "speed_pct": 60}, {"name": "Disks", "speed_pct": 25}
     ]
+
+
+async def test_groups_that_want_the_same_speed_need_one_command(rig):
+    """Above all when the server is hot: the last fan must not wait for all the others."""
+    db, bmc, _ws = rig
+    pid = await _profile(db)
+    await _reading(db, "CPU 1", 90)
+    await _use(db, {"name": "CPU", "controls": [0, 1], "profile_id": pid},
+               {"name": "Disks", "controls": [2], "speed": 25})
+    await _tick(db)
+    assert bmc.writes == ["manual", 100] and set(bmc.speed.values()) == {100}
+
+
+async def test_full_speed_reaches_every_zone_of_a_supermicro(rig, monkeypatch):
+    """Its command for all the fans names two zones, and a server can have more."""
+    db, bmc, _ws = rig
+    bmc.controls = {0: ["FAN1"], 1: ["FANA"], 2: ["FANB"]}
+    bmc.speed = {"FAN1": 25, "FANA": 25, "FANB": 25}
+
+    async def all_fans(h, u, p, speed_pct, vendor):
+        zones = [int(argv[5], 16) for argv in build_fan_argv(vendor, "speed", duty=speed_pct)]
+        return await bmc.set_fan_speeds(h, u, p, dict.fromkeys(zones, speed_pct))
+
+    monkeypatch.setattr(bmc, "set_fan_speed", all_fans)
+    await db.execute("UPDATE servers SET vendor = 'supermicro'")
+    controls = [{"id": zone, "fans": fans} for zone, fans in bmc.controls.items()]
+    await fan_groups.save_controls(db, SERVER, HOST, "supermicro", controls)
+    await fan_groups.save_groups(db, SERVER, HOST, "supermicro", [
+        {"name": "CPU", "controls": [0, 1], "speed": 60},
+        {"name": "Disks", "controls": [2], "speed": 25},
+    ])
+    await _tick(db)
+    assert bmc.speed == {"FAN1": 60, "FANA": 60, "FANB": 25}
+    await _reading(db, "CPU 1", 99, "critical")
+    await _tick(db)
+    assert bmc.speed == {"FAN1": 100, "FANA": 100, "FANB": 100}
+
+
+async def test_a_fan_no_single_command_moves_follows_the_fastest_group(rig):
+    db, bmc, _ws = rig
+    bmc.speed["Fan9"] = 20
+    await _fan9(db)
+    await _use(db, {"name": "CPU", "controls": [0, 1], "speed": 60},
+               {"name": "Disks", "controls": [2], "speed": 25})
+    await _tick(db)
+    assert bmc.speed == {"Fan1": 60, "Fan2": 60, "Fan3": 25, "Fan9": 60}
     bmc.writes.clear()
     await _tick(db)
-    assert bmc.writes == ["manual", {0: 60, 1: 60, 2: 25}]  # nothing new: no burst of speed
+    assert bmc.writes == ["manual", {0: 60}, {1: 60}, {2: 25}]  # it has that speed already
+
+
+async def test_a_fan_no_single_command_moves_can_be_seen_late(rig):
+    """After a start the first tick can come before the first reading of the fans."""
+    db, bmc, _ws = rig
+    bmc.speed["Fan9"] = 20
+    await _fan9(db, age=300)
+    await _use(db, {"name": "CPU", "controls": [0, 1], "speed": 60},
+               {"name": "Disks", "controls": [2], "speed": 25})
+    await _tick(db)
+    await _fan9(db)
+    await _tick(db)
+    assert bmc.speed == {"Fan1": 60, "Fan2": 60, "Fan3": 25, "Fan9": 60}
+
+
+@pytest.mark.parametrize("meanwhile", ["a recognition", "another choice", "automatic"])
+async def test_a_fan_no_single_command_moves_gets_its_speed_back(rig, meanwhile):
+    db, bmc, _ws = rig
+    await _fan9(db)
+    await _use(db, {"name": "CPU", "controls": [0, 1], "speed": 60},
+               {"name": "Disks", "controls": [2], "speed": 25})
+    await _tick(db)
+    bmc.speed["Fan9"] = 20
+    if meanwhile == "a recognition":
+        server = await db.fetchone("SELECT * FROM servers WHERE id = ?", (SERVER,))
+        assert await fp_tasks._give_fans_back(get_ctx(), server)
+    elif meanwhile == "another choice":
+        fp_tasks.set_groups_state(SERVER)
+    else:
+        fp_tasks.set_last_state(SERVER, "auto")
+    await _tick(db)
+    assert bmc.speed == {"Fan1": 60, "Fan2": 60, "Fan3": 25, "Fan9": 60}
 
 
 async def test_a_group_follows_its_own_processor_with_its_own_limits(rig):

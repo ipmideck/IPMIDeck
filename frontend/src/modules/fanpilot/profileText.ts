@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next";
+import type { FanSetting } from "@/modules/fanpilot/fanGroups";
 
 /** The built-in profiles are stored in English; these map the stored text to its translation. */
 const NAMES = new Map([
@@ -20,6 +21,12 @@ const DESCRIPTIONS = new Map([
 export function profileName(t: TFunction, name: string): string {
   const key = NAMES.get(name);
   return key ? t(key) : name;
+}
+
+/** What some fans follow, in a word: "Balanced" or "40%". */
+export function settingText(t: TFunction, setting: FanSetting, profiles: { id: string; name: string }[]): string {
+  if ("speed" in setting) return `${setting.speed}%`;
+  return profileName(t, profiles.find((p) => p.id === String(setting.profile_id))?.name ?? "—");
 }
 
 export function profileDescription(t: TFunction, description: string): string {

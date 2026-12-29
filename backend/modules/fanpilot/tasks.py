@@ -147,6 +147,11 @@ def _check_source_missing(
 # again. Whatever mode is set after it takes its place.
 _failsafe_due: dict[str, tuple[str, str]] = {}
 
+# The speed the loop last gave to all the fans of a server at once. It is the only command that
+# reaches a fan no single one moves. Forgotten when something else may have moved the fans since,
+# so that it is sent again.
+_sent_to_all: dict[str, int | None] = {}
+
 
 def set_last_state(server_id: str, mode: str, speed_pct: int | None = None) -> None:
     """Update the cached mode/speed for a server.
@@ -155,6 +160,7 @@ def set_last_state(server_id: str, mode: str, speed_pct: int | None = None) -> N
     When ``speed_pct is None`` for manual/fanpilot, the previous speed is preserved.
     """
     _failsafe_due.pop(server_id, None)
+    _sent_to_all.pop(server_id, None)
     if mode == "auto":
         _last_state[server_id] = {"mode": "auto", "speed_pct": None}
         return
@@ -173,7 +179,9 @@ def set_groups_state(server_id: str, groups: list[dict] | None = None, hot: bool
     """
     if groups is None:
         # The groups may not be the ones of before: no memory of theirs applies.
-        for tracker in (_controllers, _garbage_counts, _source_last_seen, _curve_problem_alerted):
+        for tracker in (
+            _controllers, _garbage_counts, _source_last_seen, _curve_problem_alerted, _sent_to_all,
+        ):
             _drop_server(tracker, server_id)
     _failsafe_due.pop(server_id, None)
     _last_state[server_id] = {
@@ -201,18 +209,37 @@ def fan_lock(server_id: str) -> asyncio.Lock:
 
 # How long someone in front of a page waits for the fans of a server.
 _CLICK_SECONDS = 10.0
+_clicks: dict[str, int] = {}  # server id -> how many are waiting
 
 
 async def take_fan_lock(server_id: str) -> asyncio.Lock | None:
     """fan_lock, already held: the caller releases it. None when it does not come free in time,
     because whoever has it is waiting for a BMC that does not answer."""
     lock = fan_lock(server_id)
+    _clicks[server_id] = _clicks.get(server_id, 0) + 1
     try:
         async with asyncio.timeout(_CLICK_SECONDS):
             await lock.acquire()
     except TimeoutError:
         return None
+    finally:
+        _clicks[server_id] -= 1
+        if not _clicks[server_id]:
+            del _clicks[server_id]
     return lock
+
+
+def _let_clicks_first(server_id: str) -> None:
+    """Before the command for one fan: whoever is waiting in front of a page goes first.
+
+    A server with a speed for each fan takes one command per fan, several seconds in all. The
+    loop starts again afterwards, also when the click changes nothing. A single command for all
+    the fans does not give way: it is how a hot server gets its 100%, and requests that keep
+    coming would put it off every time.
+    """
+    if server_id in _clicks:
+        wake_loop()
+        raise _Overtaken
 
 
 class _Overtaken(Exception):
@@ -225,7 +252,7 @@ async def _while_driving(ctx, server):
 
     ``server`` was read when the tick began. _Overtaken is raised when meanwhile another mode
     or profile was chosen, the fans are being recognised, or the server was removed or changed
-    machine.
+    machine. With "groups" in it, also when those are no longer the groups of the server.
     """
     if server["id"] in _detections:
         raise _Overtaken
@@ -240,6 +267,12 @@ async def _while_driving(ctx, server):
             for key in ("host", "vendor", "fan_desired_mode", "fanpilot_profile_id")
         ):
             raise _Overtaken
+        if "groups" in server:
+            layout = await load_layout(
+                ctx.db, server["id"], server["host"], server["vendor"] or "dell"
+            )
+            if layout["groups"] != server["groups"]:
+                raise _Overtaken
         yield
 
 
@@ -688,7 +721,7 @@ def forget_server(server_id: str) -> None:
     for tracker in (
         _controllers, _last_state, _last_online_state, _monitoring_only_alerted,
         _garbage_counts, _source_last_seen, _pending_readback, _last_commanded_speed,
-        _curve_problem_alerted, _detection_error, _failsafe_due, _fan_locks,
+        _curve_problem_alerted, _detection_error, _failsafe_due, _fan_locks, _sent_to_all,
     ):
         _drop_server(tracker, server_id)
     stop_detection(server_id)
@@ -815,8 +848,20 @@ async def _readback_confirm(ctx, server) -> None:
     await _record_command_log(ctx, server_id, "fanpilot", result)
 
 
+async def _has_unmoved_fan(ctx, server_id: str, controls: list[dict], seconds: float) -> bool:
+    """True when the server has a fan that no single command moves."""
+    known = {fan for control in controls for fan in control["fans"]}
+    rows = await ctx.db.fetchall(
+        "SELECT DISTINCT sensor_name FROM sensor_readings WHERE server_id = ? "
+        "AND sensor_type = 'fan' AND value > 0 AND timestamp >= datetime('now', ?)",
+        (server_id, f"-{int(seconds)} seconds"),
+    )
+    return any(row["sensor_name"] not in known for row in rows)
+
+
 async def _apply_fan_write(
-    ctx, server, target_speed: int, speeds: dict[int, int] | None = None
+    ctx, server, target_speed: int, speeds: dict[int, int] | None = None,
+    everything_first: bool = False,
 ) -> bool:
     """Apply a FanPilot fan write and react to the FanWriteResult (P0-3 / D-P03-04).
 
@@ -832,7 +877,8 @@ async def _apply_fan_write(
 
     ``speeds`` ({fan control: percent}) gives each control its own speed; target_speed is then
     the highest of them, and there is no read-back: the mean RPM of fans that go separate ways
-    says nothing.
+    says nothing. ``everything_first`` sends target_speed to all the fans before that, for those
+    no single command moves. The others jump up for a few seconds, so only where there are any.
     """
     from backend.core.crypto import decrypt
     from backend.main import auth
@@ -856,16 +902,28 @@ async def _apply_fan_write(
             baseline_rpm = None
 
     async def write_speed():
-        if speeds is None:
-            return await ctx.ipmi.set_fan_speed(host, user, pwd, target_speed, vendor=vendor)
-        if get_last_state(server_id)["speed_pct"] != target_speed:
-            # A fan that no single command moves follows the fastest group.
-            everything = await ctx.ipmi.set_fan_speed(
-                host, user, pwd, target_speed, vendor=vendor
-            )
-            if not everything.ok:
-                return everything
-        return await ctx.ipmi.set_fan_speeds(host, user, pwd, speeds, vendor=vendor)
+        # Groups that want the same speed need one command, not one for each fan.
+        together = speeds is None or set(speeds.values()) == {target_speed}
+        if together or (everything_first and _sent_to_all.get(server_id) != target_speed):
+            res = await ctx.ipmi.set_fan_speed(host, user, pwd, target_speed, vendor=vendor)
+            _sent_to_all[server_id] = target_speed if res.ok else None
+            if not res.ok:
+                return res
+        if together:
+            # On a Supermicro that command names zones 0 and 1: any other needs its own.
+            others = {
+                control: target_speed for control in speeds or ()
+                if vendor.lower() == "supermicro" and control > 1
+            }
+            if others:
+                res = await ctx.ipmi.set_fan_speeds(host, user, pwd, others, vendor=vendor)
+            return res
+        for control, speed in speeds.items():
+            _let_clicks_first(server_id)
+            res = await ctx.ipmi.set_fan_speeds(host, user, pwd, {control: speed}, vendor=vendor)
+            if not res.ok:
+                break  # the caller decides for the whole server: not one more timeout per fan
+        return res
 
     for attempt in range(_WRITE_RETRY_ATTEMPTS + 1):
         if attempt:
@@ -1109,6 +1167,7 @@ async def _groups_tick(ctx, server, stale_threshold: float, auto_recover_enabled
             code="fan_groups_unusable",
         )
         return
+    server = {**server, "groups": layout["groups"]}
 
     hot = await ctx.db.fetchone(
         "SELECT sensor_name FROM sensor_readings WHERE server_id = ? "
@@ -1153,7 +1212,10 @@ async def _groups_tick(ctx, server, stale_threshold: float, auto_recover_enabled
         for control in group["controls"]
     }
     # A single group without controls is the whole server: one command for every fan.
-    if not await _apply_fan_write(ctx, server, max(targets), speeds or None):
+    unmoved = bool(speeds) and await _has_unmoved_fan(
+        ctx, server_id, layout["controls"], stale_threshold
+    )
+    if not await _apply_fan_write(ctx, server, max(targets), speeds or None, unmoved):
         return
     state = [{"name": g["name"], "speed_pct": s} for g, s in zip(layout["groups"], targets)]
     before = get_last_state(server_id)
@@ -1260,6 +1322,7 @@ async def _give_fans_back(ctx, server) -> bool:
     from backend.main import auth
 
     server_id, vendor = server["id"], server["vendor"] or "dell"
+    _sent_to_all.pop(server_id, None)
     try:
         key = auth.get_encryption_key()
         login = (
@@ -1537,6 +1600,7 @@ async def _tick(ctx, server, stale_threshold: float, auto_recover_enabled: bool)
                 "at last commanded speed.", server_id,
             )
         _last_online_state[server_id] = False
+        _sent_to_all.pop(server_id, None)  # its BMC may start again at a speed of its own
         # Either path (recovery fired or toggle is off): don't try
         # to compute fan speed for an offline server.
         return
@@ -1771,6 +1835,7 @@ async def fanpilot_shutdown():
     _detections.clear()
     _detection_error.clear()
     _failsafe_due.clear()
+    _sent_to_all.clear()
     _fan_locks.clear()
     global _wake_event, _loop_started
     _wake_event = _loop_started = None

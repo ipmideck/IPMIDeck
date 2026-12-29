@@ -340,20 +340,94 @@ async def test_a_choice_made_during_a_write_comes_after_it(rig, driven, body, wr
     assert fp_tasks.get_last_state(A)["mode"] == body["mode"] == rig.ws.status[-1]["mode"]
 
 
-@pytest.mark.parametrize("body,writes", BY_HAND)
-async def test_a_choice_made_while_each_group_gets_its_speed_comes_after_it(rig, body, writes):
-    await rig.server(mode="groups")
-    await fan_groups.save_groups(rig.db, A, HOSTS[A], "dell", [
+@pytest.mark.parametrize("driven", ["fanpilot", "groups"])
+async def test_a_choice_does_not_put_off_full_speed(rig, driven):
+    """Someone who keeps asking must not keep a hot server from its 100%."""
+    await rig.server(mode=driven)
+    if driven == "groups":
+        await _two_groups(rig)
+    await rig.reading(90)
+    tick = await _tick_stopped_at(rig, "mode")
+    choice = asyncio.create_task(rig.mode(mode="auto"))
+    await _in_line(1)
+    rig.bmc.answer()
+    assert (await choice)["success"]
+    await tick
+    assert rig.writes() == ["manual", 100, "auto"]
+
+
+async def _two_groups(rig, disks=25) -> list[dict]:
+    groups = [
         {"name": "CPU", "controls": [0, 1], "profile_id": await rig.profile()},
-        {"name": "Disks", "controls": [2], "speed": 25},
-    ])
+        {"name": "Disks", "controls": [2], "speed": disks},
+    ]
+    await fan_groups.save_groups(rig.db, A, HOSTS[A], "dell", groups)
+    await rig.db.commit()
+    return groups
+
+
+@pytest.mark.parametrize("body,writes", BY_HAND)
+async def test_a_choice_does_not_wait_until_every_fan_has_its_speed(rig, body, writes):
+    """One command takes most of a second: a click waits for the one being sent, not for all."""
+    await rig.server(mode="groups")
+    await _two_groups(rig)
     tick = await _tick_stopped_at(rig, "speeds")
     choice = asyncio.create_task(rig.mode(**body))
     await _in_line(1)
     rig.bmc.answer()
     assert (await choice)["success"]
     await tick
-    assert rig.writes() == ["manual", 60, {0: 60, 1: 60, 2: 25}, *writes]
+    assert rig.writes() == ["manual", {0: 60}, *writes]
+
+
+async def test_new_groups_take_the_place_of_those_being_written(rig):
+    await rig.server(mode="groups")
+    groups = await _two_groups(rig)
+    async with _loop(rig):
+        rig.bmc.silence(HOSTS[A], "speeds")
+        fp_tasks.wake_loop()
+        await _until(lambda: rig.bmc.waiting)
+        choice = asyncio.create_task(rig.mode(mode="groups", groups=[groups[0], {**groups[1], "speed": 40}]))
+        await _in_line(1)
+        rig.bmc.answer()
+        assert (await choice)["success"]
+        await _until(lambda: {2: 40} in rig.writes())
+    assert {2: 25} not in rig.writes() and 60 not in rig.writes()
+    assert fp_tasks.get_last_state(A)["groups"][1] == {"name": "Disks", "speed_pct": 40}
+
+
+async def test_a_refused_choice_does_not_leave_the_fans_half_way(rig):
+    await rig.server(mode="groups")
+    groups = await _two_groups(rig)
+    async with _loop(rig):
+        rig.bmc.silence(HOSTS[A], "speeds")
+        fp_tasks.wake_loop()
+        await _until(lambda: rig.bmc.waiting)
+        choice = asyncio.create_task(rig.mode(mode="groups", groups=groups[:1]))
+        await _in_line(1)
+        rig.bmc.answer()
+        assert not (await choice)["success"]
+        await _until(lambda: {2: 25} in rig.writes())
+    assert rig.bmc.speed[HOSTS[A]] == {0: 60, 1: 60, 2: 25}
+
+
+async def test_a_tick_that_read_the_old_groups_does_not_use_them(rig, monkeypatch):
+    """The choice comes after the tick has read the groups and before it writes."""
+    await rig.server(mode="groups")
+    groups = await _two_groups(rig)
+    real, reads = fp_tasks._curve_target, []
+
+    async def slow(*args):
+        reads.append(1)
+        if len(reads) == 1:
+            assert (await rig.mode(mode="groups", groups=[groups[0], {**groups[1], "speed": 40}]))["success"]
+        return await real(*args)
+
+    monkeypatch.setattr(fp_tasks, "_curve_target", slow)
+    await _tick()
+    assert rig.writes() == []
+    await _tick()
+    assert rig.writes() == ["manual", {0: 60}, {1: 60}, {2: 40}]
 
 
 @pytest.mark.parametrize("driven", ["fanpilot", "groups"])

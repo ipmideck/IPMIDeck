@@ -202,9 +202,13 @@ export function useFanControl(server: Server | null, readings: Readings) {
 
   /* --- The groups as they will be --- */
 
-  // From the groups in use, or from the saved ones, which come back with the new one.
-  const base = grouped ? now : saved.length > 0 ? saved : status?.mode === "auto" ? [] : now;
   const isOthers = (g: FanGroup) => g.color === undefined;
+  /** One setting for all the fans, kept as a group. With a group beside it, it is that of the others. */
+  const whole = layout?.groups.length === 1 && layout.groups[0].controls.length === 0;
+  // From the groups in use, or from the saved ones, which come back with the new one.
+  const base: FanGroup[] = grouped
+    ? whole && !group ? now.map((g) => ({ name: t("rack.otherFans"), controls: g.controls, ...settingOf(g) })) : now
+    : saved.length > 0 && !whole ? saved : status?.mode === "auto" ? [] : now;
   const rest = base
     .filter((g) => g !== group)
     .map((g) => ({ ...g, controls: g.controls.filter((c) => !controls.includes(c)) }))
@@ -212,9 +216,18 @@ export function useFanControl(server: Server | null, readings: Readings) {
   const homeless = (layout?.controls ?? [])
     .map((c) => c.id)
     .filter((id) => !controls.includes(id) && !rest.some((g) => g.controls.includes(id)));
-  /** For the fans in no group, when there was nothing of the kind until now. */
+  /** What the fans in no group do: as now, or a profile when there were none until now. */
+  const othersOf = (groups: FanGroup[]): FanSetting => {
+    const before = groups.find(isOthers);
+    return before ? settingOf(before) : anyProfile();
+  };
+  /** The fans of the group being changed are no longer the same. */
+  const moved = group !== null && [...group.controls].sort().join() !== [...controls].sort().join();
+  /** What the fans in no group will do. Null when this change is not about them. */
   const others: FanSetting | null =
-    chosen.length > 0 && homeless.length > 0 && !rest.some(isOthers) ? editedOthers ?? anyProfile() : null;
+    chosen.length > 0 && (!group || moved) && (homeless.length > 0 || rest.some(isOthers))
+      ? editedOthers ?? othersOf(rest)
+      : null;
   const next = newGroup(base, label);
   const suggested = group?.name ?? next.name;
   const mine: FanGroup = {
@@ -223,13 +236,17 @@ export function useFanControl(server: Server | null, readings: Readings) {
     controls,
     ...setting,
   };
-  const withHomeless = (groups: FanGroup[], left: number[], doing: FanSetting): FanGroup[] => {
-    if (left.length === 0) return groups;
-    return groups.some(isOthers)
-      ? groups.map((g) => (isOthers(g) ? { ...g, controls: [...g.controls, ...left].sort((a, b) => a - b) } : g))
-      : [...groups, { name: t("rack.otherFans"), controls: left, ...doing }];
+  /** With these fans in no group, and all of that kind doing the same. */
+  const withOthers = (groups: FanGroup[], more: number[], doing: FanSetting): FanGroup[] => {
+    const before = groups.find(isOthers);
+    const others: FanGroup = {
+      name: before?.name ?? t("rack.otherFans"),
+      controls: [...(before?.controls ?? []), ...more].sort((a, b) => a - b),
+      ...doing,
+    };
+    return before ? groups.map((g) => (g === before ? others : g)) : [...groups, others];
   };
-  const placed = withHomeless(rest, homeless, others ?? before);
+  const placed = others ? withOthers(rest, homeless, others) : rest;
   // A changed group keeps its place, a new one goes last.
   const at = group ? base.slice(0, base.indexOf(group)).filter((g) => rest.some((r) => r.name === g.name)).length : placed.length;
   const result = [...placed.slice(0, at), mine, ...placed.slice(at)];
@@ -325,10 +342,12 @@ export function useFanControl(server: Server | null, readings: Readings) {
         );
   };
 
+  /** What the fans of the group being changed do once it is deleted. */
+  const afterRemoval = othersOf(now.filter((g) => g !== group));
   /** Takes the group being changed away: its fans go with those in no group. */
   const remove = () => {
     if (!group) return;
-    const left = withHomeless(now.filter((g) => g !== group), group.controls, settingOf(group));
+    const left = withOthers(now.filter((g) => g !== group), group.controls, afterRemoval);
     return left.every(isOthers) ? sendOne(settingOf(left[0])) : sendGroups(left);
   };
 
@@ -363,8 +382,7 @@ export function useFanControl(server: Server | null, readings: Readings) {
     choosing: chosen.length > 0 || heat.length > 0 || fresh || group !== null,
     /** The group being changed, or null for a new one. */
     group,
-    /** Its fans are no longer the same. */
-    moved: group !== null && [...group.controls].sort().join() !== [...controls].sort().join(),
+    moved,
     /** A group that has some of the fans chosen for a new one. */
     touched: group || together ? undefined : chosen.map((c) => groupOf(c.control)).find((g) => g && !isOthers(g)),
     /** The fans that this change takes out of it. */
@@ -379,6 +397,7 @@ export function useFanControl(server: Server | null, readings: Readings) {
     start,
     split,
     remove,
+    afterRemoval,
     /** Only a group with others beside it: the fans of the last one have nowhere to go. */
     removable: group !== null && !isOthers(group) && now.length > 1,
     gone,
