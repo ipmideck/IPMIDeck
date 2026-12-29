@@ -17,7 +17,8 @@ import {
 import type { FanMode } from "@/modules/fanpilot/fanModes";
 import type { GroupProfile } from "@/modules/fanpilot/GroupSetting";
 import { MAX_SOURCE_SENSORS, profileSensorMode, profileSensors } from "@/modules/fanpilot/sourceSensors";
-import { fanSensors, processorSensors, type Readings } from "@/modules/rack/partReadings";
+import { fanSensors, type Readings } from "@/modules/rack/partReadings";
+import { processorSensors } from "@/modules/sensors/sensorUtils";
 import { useModuleStore } from "@/stores/module-store";
 import type { Server } from "@/stores/server-store";
 
@@ -205,10 +206,10 @@ export function useFanControl(server: Server | null, readings: Readings) {
   const isOthers = (g: FanGroup) => g.color === undefined;
   /** One setting for all the fans, kept as a group. With a group beside it, it is that of the others. */
   const whole = layout?.groups.length === 1 && layout.groups[0].controls.length === 0;
-  // From the groups in use, or from the saved ones, which come back with the new one.
+  // From the groups in use only: the saved ones come back when asked, never along with a new one.
   const base: FanGroup[] = grouped
     ? whole && !group ? now.map((g) => ({ name: t("rack.otherFans"), controls: g.controls, ...settingOf(g) })) : now
-    : saved.length > 0 && !whole ? saved : status?.mode === "auto" ? [] : now;
+    : status?.mode === "auto" ? [] : now;
   const rest = base
     .filter((g) => g !== group)
     .map((g) => ({ ...g, controls: g.controls.filter((c) => !controls.includes(c)) }))
@@ -229,7 +230,9 @@ export function useFanControl(server: Server | null, readings: Readings) {
       ? editedOthers ?? othersOf(rest)
       : null;
   const next = newGroup(base, label);
-  const suggested = group?.name ?? next.name;
+  const suggested = !group
+    ? next.name
+    : moved && group.name === t("rack.allFans") ? label((group.color ?? 0) + 1) : group.name;
   const mine: FanGroup = {
     name: name?.trim() || suggested,
     color: group ? group.color : next.color,
@@ -401,8 +404,8 @@ export function useFanControl(server: Server | null, readings: Readings) {
     /** Only a group with others beside it: the fans of the last one have nowhere to go. */
     removable: group !== null && !isOthers(group) && now.length > 1,
     gone,
-    /** Groups not in use that this change brings back. */
-    back: saved.length > 0 && chosen.length > 0 && !together ? named(rest) : [],
+    /** Groups not in use that the new one takes the place of. */
+    replaced: chosen.length > 0 && !together && !whole ? named(saved) : [],
     saved,
     restore: () => sendGroups(saved),
     /** The server reports one fan only: there is nothing to tell apart. */

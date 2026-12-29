@@ -1,7 +1,7 @@
 import type { ModelSpec } from "@/modules/rack/engine/model.js";
 import type { Counts } from "@/modules/rack/models";
 import { detectPSUs } from "@/modules/power/widgets/PsuRedundancyWidget";
-import { naturalCompare, sensorNamesForType } from "@/modules/sensors/sensorUtils";
+import { naturalCompare, processorSensors, sensorNamesForType } from "@/modules/sensors/sensorUtils";
 import type { SensorReading } from "@/stores/sensor-store";
 
 export type Readings = Record<string, SensorReading>;
@@ -38,19 +38,6 @@ export function fanSensors(readings: Readings): string[][] {
 }
 
 const numberIn = (name: string) => Number(name.match(/\d+/)?.[0] ?? 0);
-
-/** The temperature of each processor, by its number. Memory and regulators next to it are not it. */
-export function processorSensors(readings: Readings): Map<number, string> {
-  const found = new Map<number, string>();
-  for (const name of sensorNamesForType(readings, "temperature")) {
-    const match = /(?:cpu|proc(?:essor)?)[\s_#-]*(\d*)/i.exec(name);
-    if (!match || /dimm|mem|vrm|\bvr\b|pch|vcc|max/i.test(name)) continue;
-    const number = Number(match[1] || 1);
-    if (!found.has(number)) found.set(number, name);
-  }
-  // Some servers count from 0.
-  return found.has(0) ? new Map([...found].map(([number, name]) => [number + 1, name])) : found;
-}
 
 const WORST = ["critical", "warning", "ok"] as const;
 

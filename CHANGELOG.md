@@ -100,9 +100,9 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
 - **The command palette's actions do something.** In Ctrl+K, power on, power off, power cycle and
   the built-in fan profiles now act on the current server, whose name is shown. Power off is a
   clean shutdown, and it and the power cycle ask first.
-- **The dashboard shows the inside of a server, voltages, events and all servers.** Inside, every
-  processor, fan and power supply has its reading and the colour of its state, and the air moves
-  with the fans. New widgets are dragged from a panel that shows them live. A dashboard you
+- **The dashboard shows the inside of a server, voltages, events and all servers.** Every
+  processor, fan and power supply has its reading and colour. All servers sorts by column and adds
+  up the power draw. New widgets are dragged from a panel that shows them live. A dashboard you
   arranged stays as it is.
 - **A new Servers page shows and controls every server, also in a 3D rack.** Act on several at once,
   with a clean or forced shutdown. In the rack, full screen if you like, open a server to look
@@ -111,9 +111,9 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
 - **The event log fills by itself, newest first, and its alerts arrive.** It was empty until you
   pressed Refresh, showed the time in place of the sensor, and most new events raised no
   notification. Alerts name the server, speak your language, and announce a high temperature once.
-- **Fan and power commands act at once, and Manual waits for your speed.** They no longer queue
-  behind the periodic readings, which could take over ten seconds on a slow BMC. Choosing Manual
-  only opens the slider: the fans change when you press Apply.
+- **Fan and power commands act at once, and Manual waits for your speed.** They stop a long
+  reading instead of queueing behind it, which took over ten seconds on a slow BMC. Choosing Manual
+  only opens the slider until you press Apply. A server takes one power command at a time.
 
 ### Fixed
 

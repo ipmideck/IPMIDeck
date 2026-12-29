@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { del, get, post, put } from "@/api/client";
 import { CommandLine } from "@/components/CommandLine";
@@ -7,6 +8,7 @@ import { InlineConfirm } from "@/components/common/InlineConfirm";
 import { Segmented } from "@/components/common/Segmented";
 import { Switch } from "@/components/common/Switch";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth-store";
 import { useDateTimeFormat } from "@/stores/display-prefs-store";
 import { useServerStore, type Server } from "@/stores/server-store";
 import { useSettings } from "./SettingsContext";
@@ -238,6 +240,8 @@ export function IntegrationsSection({ headingRef }: { headingRef: React.Ref<HTML
   const { online, offlineTip } = useSettings();
   const { formatDateTime } = useDateTimeFormat();
   const servers = useServerStore((s) => s.servers);
+  // Without the login anybody who opens this page could leave with a key: none is made.
+  const loginOn = useAuthStore((s) => s.authEnabled);
   const [state, setState] = useState<State | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -267,8 +271,9 @@ export function IntegrationsSection({ headingRef }: { headingRef: React.Ref<HTML
       const answer = await request();
       setState(answer);
       return answer;
-    } catch {
-      toast.error(t("settings.telegram.requestFailed"));
+    } catch (e) {
+      const needsLogin = !loginOn && String(e).includes(" 409");
+      toast.error(t(needsLogin ? "settings.integrations.needsLogin" : "settings.telegram.requestFailed"));
       return null;
     } finally {
       setBusy(false);
@@ -348,7 +353,7 @@ export function IntegrationsSection({ headingRef }: { headingRef: React.Ref<HTML
       <>
         <FieldGroup
           title={t("settings.integrations.keys")}
-          action={editing === null && (
+          action={editing === null && loginOn && (
             <button type="button" className={primaryBtnClass} disabled={off} title={offlineTip} onClick={() => setEditing("")}>
               {t("settings.integrations.newKey")}
             </button>
@@ -365,6 +370,14 @@ export function IntegrationsSection({ headingRef }: { headingRef: React.Ref<HTML
               <CommandLine command={made.secret} />
             </div>
           )}
+          {!loginOn && (
+            <p className={cn("max-w-[60ch] text-sm text-foreground", s.keys.length > 0 && "mb-4")}>
+              {t("settings.integrations.needsLogin")}{" "}
+              <Link to="/settings/security" className="font-medium underline underline-offset-2 hover:no-underline">
+                {t("settings.sections.security")}
+              </Link>
+            </p>
+          )}
           {editing === "" && form({ name: "", allow: [], servers: null })}
           {s.keys.length > 0 ? (
             <ul className={cn("divide-y divide-border/60", editing === "" && "mt-6 border-t border-border/60")}>
@@ -375,7 +388,7 @@ export function IntegrationsSection({ headingRef }: { headingRef: React.Ref<HTML
               ))}
             </ul>
           ) : (
-            editing === null && (
+            editing === null && loginOn && (
               <p className="max-w-[60ch] text-sm text-muted-foreground">{t("settings.integrations.noKeys")}</p>
             )
           )}

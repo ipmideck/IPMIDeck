@@ -17,10 +17,10 @@ export const POWER_LABEL: Record<PowerAction, string> = {
 /** Sends a power command; throws when it is refused or does not get through. */
 export async function requestPower(serverId: string, action: PowerAction) {
   await accepted(post(`/api/modules/power/${serverId}/command`, { action }));
+  // After a clean shutdown the server stays on for a while, or for good: its next reading says so.
+  if (action === "soft") return;
   // Shown at once; the server broadcasts the confirmed state shortly after.
-  usePowerStore.getState().setStatus(serverId, {
-    status: action === "soft" || action === "off" ? "off" : "on",
-  });
+  usePowerStore.getState().setStatus(serverId, { status: action === "off" ? "off" : "on" });
 }
 
 /** Why a command failed, in the server's words when it gave any. */

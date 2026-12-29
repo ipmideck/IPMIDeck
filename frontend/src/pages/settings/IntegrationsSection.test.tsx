@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 
 /** The keys for other systems: what is asked of the server, and the secret shown once. */
 
@@ -9,6 +10,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 import { del, get, post, put } from "@/api/client";
 import { toast } from "sonner";
+import { useAuthStore } from "@/stores/auth-store";
 import { useServerStore, type Server } from "@/stores/server-store";
 import { SettingsContext, type SettingsCtx } from "@/pages/settings/SettingsContext";
 import { IntegrationsSection } from "@/pages/settings/IntegrationsSection";
@@ -26,7 +28,9 @@ async function show(state: object = STATE) {
   vi.mocked(get).mockResolvedValue(state);
   render(
     <SettingsContext.Provider value={{ online: true, offlineTip: undefined } as SettingsCtx}>
-      <IntegrationsSection headingRef={null} />
+      <MemoryRouter>
+        <IntegrationsSection headingRef={null} />
+      </MemoryRouter>
     </SettingsContext.Provider>,
   );
   await waitFor(() => expect(screen.getByRole("switch")).toBeEnabled());
@@ -36,6 +40,7 @@ const lines = () => [...document.querySelectorAll("code")].map((c) => c.textCont
 
 beforeEach(() => {
   vi.resetAllMocks();
+  useAuthStore.setState({ authEnabled: true });
   useServerStore.setState({
     servers: [{ id: "a", name: "Rack 1" }, { id: "b", name: "Rack 2" }] as Server[],
   });
@@ -64,6 +69,18 @@ describe("Integrations settings", () => {
     expect(lines()).toContain('http://192.0.2.10:8080/mcp --header "Authorization: Bearer ipmideck_x"');
     await user.click(screen.getByLabelText("Tailscale"));
     expect(lines()).toContain("http://100.101.102.103:8080/mcp");
+  });
+
+  it("sends to the login page instead of making a key while the login is off", async () => {
+    useAuthStore.setState({ authEnabled: false });
+    const user = await show({ ...STATE, keys: [KEY] });
+    expect(screen.queryByText("New key")).toBeNull();
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/settings/security");
+    // A key made before still can be edited, but not given more to do.
+    vi.mocked(put).mockRejectedValue(new Error("API error: 409 Conflict"));
+    await user.click(screen.getByText("Edit"));
+    await user.click(screen.getByText("Save"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Turn on authentication before making keys."));
   });
 
   it("sends the chosen servers and permissions", async () => {

@@ -280,9 +280,6 @@ export default function SetupPage() {
               <ServerCog className="h-8 w-8" aria-hidden="true" />
             </div>
             <h1 className="text-2xl font-bold tracking-tight">{t("setup.welcomeTitle")}</h1>
-            <p className="mt-3 max-w-sm text-sm leading-relaxed text-muted-foreground">
-              {t("setup.welcomeBody")}
-            </p>
             <button
               onClick={() => setStep(hasUser ? 2 : 1)}
               className="mt-8 inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] hover:bg-primary/90 transition-colors"

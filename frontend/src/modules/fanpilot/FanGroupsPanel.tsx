@@ -60,9 +60,12 @@ export function FanGroupsPanel({
   }, [arrived]);
 
   const move = (to: number | null) => {
-    const fresh = newGroup(groups, (number) => t("fanpilot.groupNumber", { number }));
-    onChange(moveFans(groups, selected, to, fresh));
-    setArrived(to === null ? fresh.name : groups[to].name);
+    const label = (number: number) => t("fanpilot.groupNumber", { number });
+    // A group called after all the fans is about to lose some, or to get others beside it.
+    const before = groups.map((g) => (g.name === t("rack.allFans") ? { ...g, name: label((g.color ?? 0) + 1) } : g));
+    const fresh = newGroup(before, label);
+    onChange(moveFans(before, selected, to, fresh));
+    setArrived(to === null ? fresh.name : before[to].name);
     setSelected([]);
   };
   const edit = (index: number, change: (group: FanGroup) => FanGroup) =>

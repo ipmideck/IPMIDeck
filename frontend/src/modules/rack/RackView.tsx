@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronRight, Zap } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { ServerDot } from "@/components/common/ServerDot";
 import { useBottomBar } from "@/hooks/useBottomBar";
 import type { FullScreen } from "@/hooks/useFullScreen";
@@ -19,7 +19,15 @@ import { useFanControl } from "@/modules/rack/useFanControl";
 import { useServerModels } from "@/modules/rack/useServerModels";
 import { useBeside, useStage } from "@/modules/rack/useStage";
 import { unitLabel } from "@/modules/sensors/sensorUtils";
-import { SERVER_STATE, type NamedReading, type ServerSummary } from "@/modules/sensors/serverSummary";
+import {
+  heatOf,
+  SERVER_STATE,
+  wholeDegrees,
+  wholeWatts,
+  type NamedReading,
+  type AllServers,
+  type Processors,
+} from "@/modules/sensors/serverSummary";
 
 const NO_READINGS: Readings = {};
 const NO_SENSORS: PartSensors = { parts: {}, intake: null, exhaust: null, supplies: [] };
@@ -34,6 +42,8 @@ const EDGES = [
   { edge: "intake", labelKey: "servers.intake", place: "-translate-x-1/2 -translate-y-full" },
   { edge: "exhaust", labelKey: "rack.exhaust", place: "-translate-x-1/2" },
 ] as const;
+/** The columns of the list, the same in its heading, its rows and its total. */
+const COLUMNS = "grid grid-cols-[minmax(0,1fr)_2.75rem_2.75rem_3.75rem_1rem] items-center gap-x-2 px-4 text-left";
 const CHOSEN = "border-primary bg-primary text-primary-foreground";
 
 const degrees = ({ value, unit }: Pick<NamedReading, "value" | "unit">) =>
@@ -77,9 +87,8 @@ function PartReadings({ partId, supply, sensors, readings }: {
 }
 
 /** Every server in a 3D rack; the open one is taken out and seen from above, without its lid. */
-export default function RackView({ summaries, online, full, openId, onOpen }: {
-  summaries: ServerSummary[];
-  online: boolean;
+export default function RackView({ all, full, openId, onOpen }: {
+  all: AllServers;
   /** Given to the whole view: a small screen then keeps the picture and the settings of the chosen fans. */
   full?: FullScreen;
   openId: string | null;
@@ -94,6 +103,7 @@ export default function RackView({ summaries, online, full, openId, onOpen }: {
   // Under the picture, the settings open on request: they would cover the fans still to choose.
   const [folded, setFolded] = useState(true);
 
+  const { online, summaries, measured, heat, totalWatts } = all;
   const models = useServerModels(summaries.map((s) => s.server));
   const open = summaries.find((s) => s.server.id === openId) ?? null;
   const model = open && models ? models[open.server.id] : null;
@@ -207,60 +217,95 @@ export default function RackView({ summaries, online, full, openId, onOpen }: {
   const fans = open && (
     <FanList control={control} readings={readings} online={online} onEdit={() => setFolded(false)} />
   );
+  const figures = (heat: Processors | null, watts: number | null) =>
+    [
+      { labelKey: "widget.serversCpuMax", value: wholeDegrees(heat?.hottest.value, heat?.unit) },
+      { labelKey: "widget.serversCpuAverage", value: wholeDegrees(heat?.average, heat?.unit) },
+      { labelKey: "power.powerDraw", value: wholeWatts(watts) },
+    ].map(({ labelKey, value }) => (
+      <span key={labelKey} className="relative whitespace-nowrap text-right font-mono text-xs tabular-nums">
+        <span className="sr-only">{t(labelKey)}: </span>
+        {value}
+      </span>
+    ));
   const list = (
-    <ul ref={rows} aria-label={t("nav.servers")} className="divide-y divide-border">
-      {summaries.map(({ server, answers, state, hottest, watts, problem }, i) => {
-        const { Icon, tone, labelKey } = SERVER_STATE[state];
-        const place = places?.[i];
-        return (
-          <li key={server.id}>
-            <button
-              type="button"
-              data-unit={server.id}
-              onClick={() => onOpen(server.id)}
-              onMouseEnter={() => pointUnit(server.id)}
-              onMouseLeave={() => pointUnit(null)}
-              className={cn(
-                "flex w-full items-center gap-3 px-4 py-3 text-left text-sm transition-colors hover:bg-muted",
-                hoveredUnit === server.id && "bg-muted"
-              )}
-            >
-              <span className="w-10 shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-                {place && `${several ? `${place.rack + 1}/` : ""}U${place.unit + 1}`}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-2 font-semibold">
-                  <ServerDot online={answers} className={state === "off" ? "bg-muted-foreground" : undefined} />
-                  <span className="truncate">{server.name}</span>
-                </span>
-                <span className={cn("mt-0.5 flex items-center gap-1.5 text-xs", !problem && tone)}>
-                  {problem ? (
-                    <ReadingValue status={problem.level} className="min-w-0 gap-1.5">
-                      <span className="truncate">{problem.names.join(", ")}</span>
-                    </ReadingValue>
-                  ) : (
-                    <>
-                      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{t(labelKey)}</span>
-                    </>
-                  )}
-                </span>
-              </span>
-              <span className="shrink-0 text-right font-mono text-xs tabular-nums">
-                {hottest && <span className="block font-medium">{degrees(hottest)}</span>}
-                {watts !== null && (
-                  <span className="flex items-center justify-end gap-1 text-muted-foreground">
-                    <Zap className="h-3 w-3" aria-hidden="true" />
-                    {Math.round(watts)} W
-                  </span>
+    <>
+      {/* The headings and the totals stay in sight while the servers scroll between them. */}
+      <div
+        aria-hidden="true"
+        className={cn(
+          COLUMNS,
+          "items-end border-b border-border bg-card py-2 text-xs leading-tight text-muted-foreground",
+          beside ? "sticky top-0 z-10" : "rounded-t-lg"
+        )}
+      >
+        <span>{t("widget.serversName")}</span>
+        <span className="text-right">{t("widget.serversCpuMax")}</span>
+        <span className="text-right">{t("widget.serversCpuAverage")}</span>
+        <span className="text-right">{t("widget.serversPower")}</span>
+      </div>
+      <ul ref={rows} aria-label={t("nav.servers")} className="divide-y divide-border">
+        {summaries.map(({ server, answers, state, processors, watts, problem }, i) => {
+          const { Icon, tone, labelKey } = SERVER_STATE[state];
+          const place = places?.[i];
+          return (
+            <li key={server.id}>
+              <button
+                type="button"
+                data-unit={server.id}
+                onClick={() => onOpen(server.id)}
+                onMouseEnter={() => pointUnit(server.id)}
+                onMouseLeave={() => pointUnit(null)}
+                className={cn(
+                  COLUMNS,
+                  "w-full py-3 text-sm transition-colors hover:bg-muted",
+                  hoveredUnit === server.id && "bg-muted"
                 )}
+              >
+                <span className="min-w-0">
+                  <span className="flex items-center gap-2 font-semibold">
+                    <ServerDot online={answers} className={state === "off" ? "bg-muted-foreground" : undefined} />
+                    <span className="truncate" title={server.name}>{server.name}</span>
+                  </span>
+                  <span className={cn("mt-0.5 flex items-center gap-1.5 text-xs", !problem && tone)}>
+                    {place && (
+                      <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
+                        {`${several ? `${place.rack + 1}/` : ""}U${place.unit + 1}`}
+                      </span>
+                    )}
+                    {problem ? (
+                      <ReadingValue status={problem.level} className="min-w-0 gap-1.5">
+                        <span className="truncate">{problem.names.join(", ")}</span>
+                      </ReadingValue>
+                    ) : (
+                      <>
+                        <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{t(labelKey)}</span>
+                      </>
+                    )}
+                  </span>
+                </span>
+                {figures(heatOf(processors), watts)}
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {summaries.length > 1 && (heat || totalWatts !== null) && (
+        <div className={cn(COLUMNS, "border-t border-border bg-card py-3 text-sm font-semibold", beside ? "sticky -bottom-px" : "rounded-b-lg")}>
+          <span className="min-w-0">
+            <span className="block truncate">{t("widget.titleAllServers")}</span>
+            {totalWatts !== null && measured < summaries.length && (
+              <span className="block text-xs font-normal text-muted-foreground">
+                {t("power.powerDraw")}: {t("servers.someOf", { measured, total: summaries.length })}
               </span>
-              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+            )}
+          </span>
+          {figures(heat, totalWatts)}
+        </div>
+      )}
+    </>
   );
 
   return (

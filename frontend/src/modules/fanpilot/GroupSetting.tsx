@@ -147,9 +147,11 @@ function Fold({ label, children }: { label: string; children: React.ReactNode })
  * profile can be adapted to the group: another sensor, hysteresis or limit, without touching the
  * profile itself.
  */
-export function GroupSetting({ live, online, onEditCurve, className, ...props }: SettingProps & {
+export function GroupSetting({ live, online, noAuto, onEditCurve, className, ...props }: SettingProps & {
   live: number | undefined;
   online?: boolean;
+  /** Says in the menu why the server's own control is not a choice. */
+  noAuto?: boolean;
   /** Opens the curve of the profile followed. */
   onEditCurve?: (profileId: string) => void;
   className?: string;
@@ -174,6 +176,7 @@ export function GroupSetting({ live, online, onEditCurve, className, ...props }:
           className={cn(FIELD, "flex-1")}
         >
           <option value="fixed">{t("fanpilot.fixedSpeed")}</option>
+          {noAuto && <option disabled>{t("rack.autoOnlyAll")}</option>}
           <optgroup label={t("fanpilot.profiles")}>
             <ProfileOptions {...props} />
           </optgroup>

@@ -61,8 +61,7 @@ let layout: FanLayout;
 let mode: string;
 
 function Page({ openId }: { openId: string | null }) {
-  const { summaries, online } = useServerSummaries();
-  return <RackView summaries={summaries} online={online} openId={openId} onOpen={onOpen} />;
+  return <RackView all={useServerSummaries()} openId={openId} onOpen={onOpen} />;
 }
 
 async function show(openId: string | null = null) {
@@ -147,9 +146,11 @@ afterEach(() => {
 describe("Rack", () => {
   it("lists every server with its place, and asks to open the one clicked", async () => {
     await show();
-    const row = button(/U11.*Rack A/);
-    expect(row.textContent).toMatch(/47 °C.*150 W/);
-    expect(button(/U9.*Rack B/)).toBeTruthy();
+    const row = button(/Rack A.*U11/);
+    expect(row.textContent).toMatch(/CPU max: 47 °C.*CPU avg: 47 °C.*150 W/);
+    const total = screen.getByText("All servers").closest("div")!;
+    expect(total.textContent).toMatch(/CPU max: \d+ °C.*CPU avg: \d+ °C.*\d+ W/);
+    expect(button(/Rack B.*U9/)).toBeTruthy();
     await userEvent.click(row);
     expect(onOpen).toHaveBeenCalledWith("a");
   });
@@ -160,7 +161,7 @@ describe("Rack", () => {
     expect(scene.open).toHaveBeenLastCalledWith("a", false);
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Rack A" }));
     await go(null);
-    expect(document.activeElement).toBe(button(/U11.*Rack A/));
+    expect(document.activeElement).toBe(button(/Rack A.*U11/));
     cleanup();
     await show("a");
     expect(scene.open).toHaveBeenLastCalledWith("a", true);
@@ -208,6 +209,13 @@ describe("Fans of the open server", () => {
     }]]);
   });
 
+  it("says in the menu of the other fans why automatic is not a choice", async () => {
+    await show("a");
+    await pick("fan-2");
+    const auto = within(othersSetting()).getByRole("option", { name: "Automatic: only for all fans together" });
+    expect((auto as HTMLOptionElement).disabled).toBe(true);
+  });
+
   it("leaves the server's own control only to all fans together", async () => {
     await show("a");
     await userEvent.click(button("Select all"));
@@ -216,12 +224,12 @@ describe("Fans of the open server", () => {
     expect(sent()).toEqual([["/api/modules/fanpilot/a/mode", { mode: "manual", speed: 50 }]]);
   });
 
-  it("goes back to automatic only when confirmed, and says that the groups are kept", async () => {
+  it("goes back to automatic only when confirmed, and says what happens to the groups", async () => {
     mode = "groups";
     layout.groups = twoGroups();
     await show("a");
     await userEvent.click(button("Back to automatic"));
-    expect(screen.getByRole("alert").textContent).toMatch(/groups stay saved/);
+    expect(screen.getByRole("alert").textContent).toMatch(/turned off.*until you make a new one/);
     await userEvent.click(button("Cancel"));
     expect(sent()).toEqual([]);
     await userEvent.click(button("Back to automatic"));
@@ -229,22 +237,40 @@ describe("Fans of the open server", () => {
     expect(sent()).toEqual([["/api/modules/fanpilot/a/mode", { mode: "auto" }]]);
   });
 
-  it("brings the saved groups back, on their own or with a new one", async () => {
-    layout.groups = twoGroups();
+  it.each(["auto", "manual"])("a new group starts from nothing, not from the saved ones: %s", async (now) => {
+    mode = now;
+    layout.groups = [
+      { name: "Group 1", color: 0, controls: [0], speed: 40 },
+      { name: "Group 2", color: 1, controls: [1], speed: 100 },
+      { name: "Group 3", color: 2, controls: [2], speed: 30 },
+    ];
     await show("a");
     await pick("fan-3");
-    expect(groupName().value).toBe("Group 2");
-    expect(screen.getByText("Active again with it: Group 1")).toBeTruthy();
+    expect(groupName().value).toBe("Group 1");
+    expect(screen.getByText("Replaces the saved groups: Group 1, Group 2, Group 3")).toBeTruthy();
+    expect(screen.queryByText(/without fans/)).toBeNull();
+    await userEvent.selectOptions(othersSetting(), "7");
     await userEvent.click(button("Create group"));
+    expect(sent()[0][1]).toEqual({ mode: "groups", groups: [
+      { name: "Other fans", controls: [0, 1], profile_id: 7 },
+      { name: "Group 1", color: 0, controls: [2], speed: 50 },
+    ] });
+  });
+
+  it("brings the saved groups back only when asked", async () => {
+    layout.groups = twoGroups();
+    await show("a");
     await userEvent.click(button("Turn on again"));
-    expect(sent().map(([, body]) => body)).toEqual([
-      { mode: "groups", groups: [
-        { name: "Other fans", controls: [1], profile_id: 7 },
-        { name: "Group 1", color: 0, controls: [0], speed: 40 },
-        { name: "Group 2", color: 1, controls: [2], speed: 50 },
-      ] },
-      { mode: "groups", groups: twoGroups() },
-    ]);
+    expect(sent().map(([, body]) => body)).toEqual([{ mode: "groups", groups: twoGroups() }]);
+  });
+
+  it("does not call all the fans a group that has lost some", async () => {
+    mode = "groups";
+    layout.groups = [{ name: "All fans", color: 0, controls: [], speed: 27 }];
+    await show("a");
+    await userEvent.click(button(/All fans.*Fan 1, Fan 2, Fan 3/));
+    await pick("fan-3");
+    expect(groupName().value).toBe("Group 1");
   });
 
   it("does not bring back in silence a speed that was for all the fans", async () => {

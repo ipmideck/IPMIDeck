@@ -44,7 +44,7 @@ module = ModuleManifest(
         {
             "id": "sensors-servers",
             "name": "All Servers",
-            "description": "Every server with its power state, highest temperature and power draw",
+            "description": "Every server with its power state, processor temperatures and power draw",
             "sizes": ["2x2", "3x2", "4x2", "6x2"],
             "default_size": "3x2",
             "category": "monitoring",

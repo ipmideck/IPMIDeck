@@ -37,7 +37,7 @@ import { profileName } from "@/modules/fanpilot/profileText";
 import { detectPSUs } from "@/modules/power/widgets/PsuRedundancyWidget";
 import { SEVERITY } from "@/modules/sel/severity";
 import { BulkActions } from "@/modules/sensors/BulkActions";
-import { SERVER_STATE, useServerSummaries, type ServerSummary } from "@/modules/sensors/serverSummary";
+import { SERVER_STATE, useServerSummaries, wholeDegrees, wholeWatts, type ServerSummary } from "@/modules/sensors/serverSummary";
 import { unitLabel } from "@/modules/sensors/sensorUtils";
 import { useDateTimeFormat } from "@/stores/display-prefs-store";
 import { useFanpilotStore } from "@/stores/fanpilot-store";
@@ -396,7 +396,8 @@ function Total({ icon: Icon, label, value, className }: {
 export default function ServersPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { online, summaries, measured, totalWatts } = useServerSummaries();
+  const all = useServerSummaries();
+  const { online, summaries, measured, heat, totalWatts } = all;
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
   // In the address, so that Back closes a server and a link opens one.
   const [params, setParams] = useSearchParams();
@@ -475,7 +476,14 @@ export default function ServersPage() {
               {inState("silent") > 0 && (
                 <Total icon={SERVER_STATE.silent.Icon} label={t("servers.silent")} value={inState("silent")} className="text-danger" />
               )}
-              {totalWatts !== null && (
+              {/* Next to the rack, the list has them in its last row. */}
+              {view === "cards" && heat && summaries.length > 1 && (
+                <>
+                  <Total icon={Cpu} label={t("widget.serversCpuMax")} value={wholeDegrees(heat.hottest.value, heat.unit)} />
+                  <Total icon={Cpu} label={t("widget.serversCpuAverage")} value={wholeDegrees(heat.average, heat.unit)} />
+                </>
+              )}
+              {(view === "cards" || summaries.length === 1) && totalWatts !== null && (
                 <Total
                   icon={Zap}
                   label={
@@ -483,7 +491,7 @@ export default function ServersPage() {
                       ? `${t("servers.totalPower")} (${t("servers.someOf", { measured, total: summaries.length })})`
                       : t("servers.totalPower")
                   }
-                  value={`${Math.round(totalWatts)} W`}
+                  value={wholeWatts(totalWatts)}
                 />
               )}
             </dl>
@@ -507,7 +515,7 @@ export default function ServersPage() {
           </div>
           {view === "rack" ? (
             <Suspense fallback={<p role="status" className="py-10 text-center text-sm text-muted-foreground">{t("rack.preparing")}</p>}>
-              <RackView summaries={summaries} online={online} full={full} openId={params.get("server")} onOpen={openInRack} />
+              <RackView all={all} full={full} openId={params.get("server")} onOpen={openInRack} />
             </Suspense>
           ) : (
             <>

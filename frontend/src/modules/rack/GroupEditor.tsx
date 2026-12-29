@@ -198,6 +198,7 @@ export function GroupEditor({ control, readings, online, followable, folded, onF
             <GroupSetting
               group={{ name: t("rack.otherFans"), ...others }}
               live={undefined}
+              noAuto
               profiles={control.profiles}
               readings={readings}
               online={online}
@@ -232,14 +233,16 @@ export function GroupEditor({ control, readings, online, followable, folded, onF
 
       {known && (
         <footer ref={footerRef} className="shrink-0 space-y-2 border-t border-border p-4">
-          {control.gone.length > 0 && (
-            <p className="flex items-start gap-1.5 text-sm">
+          {control.gone.map((name) => (
+            <p key={name} className="flex items-start gap-1.5 text-sm">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-              {t("rack.groupsGone", { names: control.gone.join(", ") })}
+              {t("rack.groupGone", { name })}
             </p>
-          )}
-          {control.back.length > 0 && (
-            <p className="text-sm text-muted-foreground">{t("rack.comeBack", { names: control.back.join(", ") })}</p>
+          ))}
+          {control.replaced.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              {t("rack.replacesSaved", { names: control.replaced.join(", ") })}
+            </p>
           )}
           <button
             type="button"
