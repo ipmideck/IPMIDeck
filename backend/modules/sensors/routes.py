@@ -32,7 +32,7 @@ async def get_latest_sensors(server_id: str):
 async def get_sensor_history(
     server_id: str,
     sensor_name: str = Query(...),
-    range: str = Query("1h", regex="^(5m|1h|6h|24h|7d|30d)$"),
+    range: str = Query("1h", pattern="^(5m|1h|6h|24h|7d|30d)$"),
 ):
     """Get historical sensor data with automatic downsampling."""
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)

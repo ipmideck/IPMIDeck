@@ -139,7 +139,7 @@ async def clear_sel(server_id: str, lang: str = Depends(get_lang)):
 
 
 @router.get("/{server_id}/export")
-async def export_sel(server_id: str, format: str = Query("csv", regex="^(csv|json)$")):
+async def export_sel(server_id: str, format: str = Query("csv", pattern="^(csv|json)$")):
     ctx = get_ctx()  # Fresh lookup — live ctx (Decision J)
 
     rows = await ctx.db.fetchall(
