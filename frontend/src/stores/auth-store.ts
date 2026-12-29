@@ -5,7 +5,7 @@ interface AuthState {
   authEnabled: boolean; // from /me auth_enabled; default true = fail closed
   authenticated: boolean; // from /me authenticated
   hasUser: boolean; // from /me has_user (D-14)
-  username: string | null;
+  username: string | null; // the account, known with the login off too
   setAuth: (s: {
     authEnabled: boolean;
     authenticated: boolean;

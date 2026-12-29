@@ -1656,7 +1656,11 @@ def _reset_password():
         am = AuthManager(_db)
         await am.initialize()
 
-        username = input("Username: ")
+        # Run from another folder this can open another database, and seem to work: say which.
+        print(f"Database: {Path(cfg.data.db_path).resolve()}")
+        accounts = await _db.fetchall("SELECT username FROM users")
+        only = accounts[0]["username"] if len(accounts) == 1 else ""
+        username = input(f"Username [{only}]: " if only else "Username: ") or only
         password = getpass.getpass("New password: ")
         try:
             if await am.has_user():

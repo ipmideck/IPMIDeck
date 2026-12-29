@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ShieldCheck, ShieldOff } from "lucide-react";
+import { ChevronDown, ShieldCheck, ShieldOff } from "lucide-react";
 import { useAuthStore } from "@/stores/auth-store";
 import { post } from "@/api/client";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { CommandLine } from "@/components/CommandLine";
 import { useSettings } from "./SettingsContext";
 import {
   Field,
@@ -22,8 +23,9 @@ interface SecuritySectionProps {
 
 /**
  * Whether the dashboard asks for a login. The state and what it means come first; the fields
- * appear when the operator asks to change it. Turning it on takes new credentials, typed twice
- * so a typo cannot lock anyone out. Turning it off takes the current password.
+ * appear when the operator asks to change it. Turning it on takes the password of the account,
+ * or new credentials when there is none yet, typed twice so a typo cannot lock anyone out.
+ * Turning it off takes the current password.
  */
 export function SecuritySection({ headingRef }: SecuritySectionProps) {
   const { t } = useTranslation();
@@ -42,19 +44,27 @@ export function SecuritySection({ headingRef }: SecuritySectionProps) {
   const [secBusy, setSecBusy] = useState(false);
   /** The form is open: to turn the login on, or to confirm turning it off. */
   const [changing, setChanging] = useState(false);
+  /** The account exists and also gets another name or password. */
+  const [newLogin, setNewLogin] = useState(false);
   const [secCurrentPassword, setSecCurrentPassword] = useState("");
+
+  /** What is not on screen is never sent. */
+  const forgetNewLogin = () => {
+    setNewLogin(false);
+    setSecUsername("");
+    setSecPassword("");
+    setSecPasswordConfirm("");
+  };
 
   /** Closes the form and forgets what was typed in it. */
   const close = () => {
     setChanging(false);
-    setSecUsername("");
-    setSecPassword("");
-    setSecPasswordConfirm("");
+    forgetNewLogin();
     setSecCurrentPassword("");
   };
 
   const enableAuth = async () => {
-    if (!secUsername.trim() || !secPassword.trim()) {
+    if (!hasUser && (!secUsername.trim() || !secPassword.trim())) {
       toast.error(t("settings.usernamePasswordRequired"));
       return;
     }
@@ -68,9 +78,10 @@ export function SecuritySection({ headingRef }: SecuritySectionProps) {
     }
     setSecBusy(true);
     try {
-      const res = await post<{ success: boolean; error?: string }>("/api/auth/configure", {
-        username: secUsername,
-        password: secPassword,
+      // The API keeps the name or the password that is left out.
+      const res = await post<{ success: boolean; error?: string; username?: string }>("/api/auth/configure", {
+        ...(secUsername.trim() ? { username: secUsername } : {}),
+        ...(secPassword ? { password: secPassword } : {}),
         ...(hasUser ? { current_password: secCurrentPassword } : {}),
       });
       // The API refuses with HTTP 200 + {success:false} (project convention), so `post`
@@ -81,7 +92,7 @@ export function SecuritySection({ headingRef }: SecuritySectionProps) {
         toast.error(res.error || t("settings.authEnableFailed"));
         return;
       }
-      useAuthStore.setState({ authEnabled: true, authenticated: true, hasUser: true, username: secUsername });
+      useAuthStore.setState({ authEnabled: true, authenticated: true, hasUser: true, username: res.username ?? username });
       close();
       toast.success(t("settings.authEnabledToast"));
     } catch {
@@ -125,7 +136,7 @@ export function SecuritySection({ headingRef }: SecuritySectionProps) {
     ? t("settings.authDisabledHint")
     : username && t("settings.authEnabledHint", { name: username });
 
-  const currentPassword = (autoFocus: boolean) => (
+  const currentPassword = (
     <Field label={t("settings.currentPasswordPlaceholder")}>
       <input
         type="password"
@@ -133,10 +144,51 @@ export function SecuritySection({ headingRef }: SecuritySectionProps) {
         onChange={(e) => setSecCurrentPassword(e.target.value)}
         placeholder={t("settings.currentPasswordHint")}
         autoComplete="current-password"
-        autoFocus={autoFocus}
+        autoFocus
         className={inputClass}
       />
     </Field>
+  );
+
+  const newLoginFields = (
+    <>
+      <Field label={t("settings.secUsernamePlaceholder")}>
+        <input
+          value={secUsername}
+          onChange={(e) => setSecUsername(e.target.value)}
+          placeholder={(hasUser && username) || "admin"}
+          autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
+          autoFocus={!hasUser}
+          className={inputClass}
+        />
+      </Field>
+      <Field label={t("settings.secPasswordPlaceholder")}>
+        <input
+          type="password"
+          value={secPassword}
+          onChange={(e) => setSecPassword(e.target.value)}
+          placeholder={t("settings.newPasswordHint")}
+          autoComplete="new-password"
+          className={inputClass}
+        />
+      </Field>
+      <Field label={t("settings.secConfirmNewPasswordPlaceholder")}>
+        <input
+          type="password"
+          value={secPasswordConfirm}
+          onChange={(e) => setSecPasswordConfirm(e.target.value)}
+          placeholder={t("settings.repeatPasswordHint")}
+          autoComplete="new-password"
+          aria-invalid={mismatch}
+          className={cn(inputClass, mismatch && "border-danger/60")}
+        />
+      </Field>
+      {mismatch && (
+        <p role="alert" className="text-sm text-danger">{t("settings.passwordsDoNotMatch")}</p>
+      )}
+    </>
   );
 
   return (
@@ -179,7 +231,7 @@ export function SecuritySection({ headingRef }: SecuritySectionProps) {
             className="mt-6 max-w-md space-y-3 rounded-md border border-danger/40 bg-danger/5 p-4"
           >
             <p className="text-sm text-foreground">{t("settings.disableConfirmText")}</p>
-            {currentPassword(true)}
+            {currentPassword}
             <div className="flex gap-2">
               <button type="button" onClick={close} disabled={secBusy} className={cn(secondaryBtnClass, "flex-1")}>{t("settings.cancel")}</button>
               <button
@@ -199,49 +251,35 @@ export function SecuritySection({ headingRef }: SecuritySectionProps) {
             onSubmit={(e) => { e.preventDefault(); void enableAuth(); }}
             className="mt-6 max-w-sm space-y-4"
           >
-            {/* When an account already exists its owner proves it first, apart from the new
-                credentials, so the two passwords cannot be mistaken for each other. */}
-            {hasUser && (
-              <div className="space-y-4 border-b border-border/60 pb-6">
-                <p className="text-sm text-muted-foreground">{t("settings.enableIntro")}</p>
-                {currentPassword(true)}
-              </div>
-            )}
-            <Field label={t("settings.secUsernamePlaceholder")} className={cn(hasUser && "pt-2")}>
-              <input
-                value={secUsername}
-                onChange={(e) => setSecUsername(e.target.value)}
-                placeholder="admin"
-                autoComplete="username"
-                autoCapitalize="none"
-                spellCheck={false}
-                autoFocus={!hasUser}
-                className={inputClass}
-              />
-            </Field>
-            <Field label={t("settings.secPasswordPlaceholder")}>
-              <input
-                type="password"
-                value={secPassword}
-                onChange={(e) => setSecPassword(e.target.value)}
-                placeholder={t("settings.newPasswordHint")}
-                autoComplete="new-password"
-                className={inputClass}
-              />
-            </Field>
-            <Field label={t("settings.secConfirmNewPasswordPlaceholder")}>
-              <input
-                type="password"
-                value={secPasswordConfirm}
-                onChange={(e) => setSecPasswordConfirm(e.target.value)}
-                placeholder={t("settings.repeatPasswordHint")}
-                autoComplete="new-password"
-                aria-invalid={mismatch}
-                className={cn(inputClass, mismatch && "border-danger/60")}
-              />
-            </Field>
-            {mismatch && (
-              <p role="alert" className="text-sm text-danger">{t("settings.passwordsDoNotMatch")}</p>
+            {hasUser ? (
+              <>
+                {username && (
+                  <p className="text-sm text-foreground [overflow-wrap:anywhere]">
+                    {t("settings.enableIntro", { name: username })}
+                  </p>
+                )}
+                {currentPassword}
+                <button
+                  type="button"
+                  aria-expanded={newLogin}
+                  onClick={() => (newLogin ? forgetNewLogin() : setNewLogin(true))}
+                  className="flex min-h-(--control-min) w-full items-center gap-2 text-left text-sm text-muted-foreground transition-colors hover:text-foreground md:min-h-8"
+                >
+                  <span className="min-w-0 flex-1">{t("settings.changeLogin")}</span>
+                  <ChevronDown
+                    className={cn("h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none", newLogin && "rotate-180")}
+                    aria-hidden="true"
+                  />
+                </button>
+                {newLogin && (
+                  <>
+                    <p className="text-sm text-muted-foreground">{t("settings.changeLoginHint")}</p>
+                    {newLoginFields}
+                  </>
+                )}
+              </>
+            ) : (
+              newLoginFields
             )}
             <div className="flex flex-wrap gap-2 pt-2">
               <button type="submit" disabled={secBusy || !online} title={offlineTip} className={primaryBtnClass}>
@@ -251,6 +289,12 @@ export function SecuritySection({ headingRef }: SecuritySectionProps) {
                 {t("settings.cancel")}
               </button>
             </div>
+            {hasUser && (
+              <div className="pt-2 text-sm text-muted-foreground">
+                <p>{t("settings.forgotPassword")}</p>
+                <CommandLine command="ipmideck reset-password" />
+              </div>
+            )}
           </form>
         )}
       </FieldGroup>

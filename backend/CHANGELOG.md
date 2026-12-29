@@ -36,13 +36,15 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
   key. Paths must now resolve inside the web root.
 - **Sessions are bound to the account, and the signing secret can be rotated.** A password change
   ends every session, `ipmideck rotate-session-secret` evicts cookies minted from a copied
-  database, and rewriting the account needs the current password.
+  database, and rewriting the account needs the current password. That password alone turns the
+  login back on.
 - **Setup always leaves the login on, and nothing is shown before it.** Finishing first-run setup
   re-enables a switched-off login. The API no longer returns the session secret, the pages load no
   data before the login, and `/docs`, `/redoc` and the build version need it too.
 - **Login attempts are limited without locking the operator out.** A failed login answers 401,
   credential checks are capped per address (`IPMIDECK_ATTEMPT_LIMIT`, `IPMIDECK_ATTEMPT_WINDOW`),
-  a guessed username no longer locks out the real one, and `reset-password` rejects unknown names.
+  a guessed username no longer locks out the real one, and `reset-password` offers your name and
+  rejects unknown ones.
 - **Stored BMC credentials use authenticated encryption (AES-256-GCM).** A modified value is now
   detected, and an undecryptable credential answers like an unreachable BMC, so probing cannot
   tell the two apart. The conversion is automatic; see the upgrade notes.

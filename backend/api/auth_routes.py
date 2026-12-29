@@ -52,8 +52,10 @@ class SetupRequest(BaseModel):
 
 
 class ConfigureRequest(BaseModel):
-    username: NewUsername
-    password: str
+    # Left out, the account keeps the name or the password it has. An empty text is not the
+    # same thing: it is a blank name or password, and it is refused.
+    username: NewUsername | None = None
+    password: str | None = None
     # SEC-05 (F6/F10): required whenever an account already exists — including on an
     # auth-DISABLED instance, which is the F10 window. Optional only at genuine first
     # run (no account), where there is no password to prove knowledge of.
@@ -65,7 +67,7 @@ class ToggleRequest(BaseModel):
     # Required when disabling an ACTIVE login (auth_enabled AND has_user). Used as a
     # second-factor intent confirmation — see /toggle. Optional during first-run
     # skip-at-setup (no user yet) and ignored for enable (which is refused here
-    # anyway; enable goes through /configure with fresh credentials).
+    # anyway; enable goes through /configure).
     current_password: str | None = None
 
 
@@ -102,7 +104,15 @@ async def get_me(request: Request):
     from backend.main import auth
     has_user = await auth.has_user()
     if not await auth.is_auth_enabled():
-        return {"authenticated": True, "username": "local", "auth_enabled": False, "has_user": has_user}
+        # The page that turns the login on says which name it will ask for.
+        row = await auth.db.fetchone("SELECT username FROM users LIMIT 1")
+        return {
+            "authenticated": True,
+            "username": "local",
+            "auth_enabled": False,
+            "has_user": has_user,
+            "account": row["username"] if row else None,
+        }
     token = request.cookies.get("session")
     username = await auth.verify_session_token_async(token) if token else None
     # REVIEWS #7: mirror require_auth — a token whose subject is no longer the current
@@ -223,7 +233,10 @@ async def configure_auth(
     response: Response,
     lang: str = Depends(get_lang),
 ):
-    """D-09/D-13: set fresh credentials AND enable auth atomically (overwrite-on-enable).
+    """Turn the login on, with the account that exists or with new credentials.
+
+    An existing account needs its current password and nothing else: a name or a password that
+    is left out stays as it is. Without an account both are required.
 
     REVIEWS #1: callable without a session only at bootstrap (auth disabled OR no user
     yet). Once auth is active for a real account, a valid session is required — this
@@ -247,6 +260,7 @@ async def configure_auth(
     from backend.main import auth
     await _require_session_if_active(request, auth)
 
+    username, password = body.username, body.password
     if await auth.has_user():
         if not body.current_password:
             return {"success": False, "error": t("current_password_required", lang)}
@@ -265,15 +279,18 @@ async def configure_auth(
             current_username, body.current_password
         ):
             return {"success": False, "error": t("incorrect_password", lang)}
+        # Earlier versions kept the spaces around a name; it is stored again without them.
+        username = current_username.strip() if username is None else username
+        password = body.current_password if password is None else password
 
     try:
-        await auth.replace_user(body.username, body.password)
+        await auth.replace_user(username or "", password or "")
     except ValueError as e:
         return {"success": False, "error": t(str(e), lang)}
     await auth.set_auth_enabled(True)
-    token = await auth.create_session_token_async(body.username)
+    token = await auth.create_session_token_async(username)
     _set_session_cookie(response, request, token, auth.session_expiry_seconds)
-    return {"success": True, "username": body.username}
+    return {"success": True, "username": username}
 
 
 @router.get("/status")
@@ -289,10 +306,9 @@ async def auth_status():
 async def toggle_auth(body: ToggleRequest, request: Request, lang: str = Depends(get_lang)):
     """Disable auth (enabled:false). Enabling is REJECTED — use /configure.
 
-    REVIEWS #2: enabling auth always requires setting fresh credentials (D-09), so
-    /toggle {enabled:true} is refused here. This supersedes Phase 1 D-08's password-less
-    toggle-ON: stale stored credentials can no longer silently re-enable auth, and auth
-    can never be enabled with no user. For {enabled:false} we use the shared first-run-aware
+    Turning the login on takes a password (the current one, or the one of a new account), so
+    /toggle {enabled:true} is refused here: credentials nobody remembers can not come back in
+    silence and lock everyone out, and the login is never on with no account. For {enabled:false} we use the shared first-run-aware
     helper: skip-at-setup (no user / auth off) works with no cookie (D-02); disabling an
     active login (auth_enabled AND has_user) still requires a valid session (Phase 1 D-08).
 

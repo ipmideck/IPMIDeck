@@ -3,18 +3,9 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 /**
- * SEC-05 (D2) — executable proof for the ONE new UI field this phase adds.
- *
- * The maintainer approved exactly one exception to "no new UI complexity": a
- * `Current password` input inside the Security section's EXISTING enable-auth
- * form. This file proves it works AND, just as importantly, that it does NOT
- * break the account-less enable path — the case where the backend correctly
- * demands no current password and an unconditional guard would lock the
- * operator out of a form they must be able to submit.
- *
- * A component test rather than a browser pass: the SPA redirects to /setup
- * until a server exists, and vitest is already step 4 of the CI gate whereas
- * Playwright lives outside the repo and outside CI.
+ * Turning the login on. With an account its current password is enough, and another name or
+ * password can be chosen on the way. Without one there is no password to ask for: demanding it
+ * would lock the operator out of a form they must be able to submit.
  */
 
 vi.mock("@/api/client", () => ({
@@ -57,7 +48,7 @@ async function renderSection(hasUser: boolean) {
     authEnabled: false,
     authenticated: false,
     hasUser,
-    username: null,
+    username: hasUser ? "olduser" : null,
   });
   render(
     <SettingsContext.Provider value={ctx}>
@@ -89,6 +80,11 @@ function confirmPasswordInput(): HTMLElement {
   return screen.getByLabelText(/settings\.secConfirmNewPasswordPlaceholder|confirm new password/i);
 }
 
+/** Opens the fields for another name or password. */
+async function openNewLogin() {
+  await userEvent.click(screen.getByRole("button", { name: /settings\.changeLogin|change username/i }));
+}
+
 function enableButton(): HTMLElement {
   return screen.getByRole("button", { name: /settings\.enableAuth|enable/i });
 }
@@ -107,9 +103,63 @@ describe("SecuritySection: the Current password field", () => {
     expect(currentPasswordInput()).not.toBeNull();
   });
 
+  it("asks for the current password alone, and sends nothing else", async () => {
+    const user = userEvent.setup();
+    vi.mocked(post).mockResolvedValueOnce({ success: true, username: "olduser" });
+    await renderSection(true);
+    expect(document.querySelectorAll("input").length).toBe(1);
+
+    await user.type(currentPasswordInput()!, "the-current-password{Enter}");
+
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    expect(vi.mocked(post).mock.calls[0]).toEqual([
+      "/api/auth/configure",
+      { current_password: "the-current-password" },
+    ]);
+    await waitFor(() => expect(useAuthStore.getState().authEnabled).toBe(true));
+    expect(useAuthStore.getState().username).toBe("olduser");
+  });
+
+  it("changes only what is typed, and forgets it when the fields are closed", async () => {
+    const user = userEvent.setup();
+    await renderSection(true);
+    await user.type(currentPasswordInput()!, "the-current-password");
+    await openNewLogin();
+    await user.type(usernameInput(), "newadmin");
+    await user.click(enableButton());
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    expect(vi.mocked(post).mock.calls[0][1]).toEqual({
+      username: "newadmin",
+      current_password: "the-current-password",
+    });
+
+    cleanup();
+    vi.clearAllMocks();
+    await renderSection(true);
+    await user.type(currentPasswordInput()!, "the-current-password");
+    await openNewLogin();
+    await user.type(newPasswordInput(), "typed-then-hidden");
+    await openNewLogin();
+    await user.click(enableButton());
+    await waitFor(() => expect(post).toHaveBeenCalled());
+    expect(vi.mocked(post).mock.calls[0][1]).toEqual({ current_password: "the-current-password" });
+  });
+
+  it("does not send a new password that was not repeated", async () => {
+    const user = userEvent.setup();
+    await renderSection(true);
+    await user.type(currentPasswordInput()!, "the-current-password");
+    await openNewLogin();
+    await user.type(newPasswordInput(), "new-password-value");
+    await user.click(enableButton());
+    expect(toast.error).toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it("blocks submission and toasts when an account exists and the field is empty", async () => {
     const user = userEvent.setup();
     await renderSection(true);
+    await openNewLogin();
 
     // Fields are addressed by label, never by position: the form's field
     // ORDER is a UX decision that has already changed once, and a positional
@@ -128,6 +178,7 @@ describe("SecuritySection: the Current password field", () => {
   it("sends current_password when an account exists and the field is filled", async () => {
     const user = userEvent.setup();
     await renderSection(true);
+    await openNewLogin();
 
     await user.type(usernameInput(), "newadmin");
     await user.type(newPasswordInput(), "new-password-value");

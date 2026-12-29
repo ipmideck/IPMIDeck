@@ -221,6 +221,7 @@ export default function App() {
           username?: string;
           auth_enabled: boolean;
           has_user: boolean;
+          account?: string | null;
         }>("/api/auth/me");
         authEnabled = me.auth_enabled;
         authenticated = me.authenticated;
@@ -228,7 +229,7 @@ export default function App() {
           authEnabled,
           authenticated,
           hasUser: me.has_user,
-          username: me.username ?? null,
+          username: (me.auth_enabled ? me.username : me.account) ?? null,
         });
       } catch {
         // Fail closed: assume auth required + not authenticated -> user sees /login.

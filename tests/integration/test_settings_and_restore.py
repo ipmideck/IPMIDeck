@@ -634,6 +634,18 @@ def test_spaces_around_the_name_lock_nobody_out(client_auth, tmp_path, create, t
     assert not _login(client_auth, "admin", "pass word")
 
 
+def test_an_old_name_with_spaces_gets_its_login_back(client_auth, tmp_path):
+    assert _setup(client_auth, "admin", "secret")["success"] is True
+    assert _login(client_auth, "admin", "secret")
+    off = {"enabled": False, "current_password": "secret"}
+    assert client_auth.post("/api/auth/toggle", json=off).json()["success"] is True
+    _sql(tmp_path / "ipmideck.db", "UPDATE users SET username = ' bob '")
+    answer = client_auth.post("/api/auth/configure", json={"current_password": "secret"}).json()
+    assert answer == {"success": True, "username": "bob"}
+    assert client_auth.get("/api/servers").status_code == 200, "the new session has to work"
+    assert _login(client_auth, " bob ", "secret")
+
+
 @pytest.mark.parametrize("name", [" bob ", "bob\x1f", "  ", "Zo\u00eb \u540d", "b" * 300])
 def test_an_account_with_an_unusual_name_still_logs_in(client_auth, tmp_path, name):
     """Earlier versions stored the name as it was typed."""
