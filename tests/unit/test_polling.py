@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -52,6 +53,91 @@ async def test_a_dead_server_does_not_hold_back_the_others(loops, loop):
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     assert asyncio.all_tasks() == before, "nothing is left behind"
+
+
+@pytest.fixture
+def rounds(monkeypatch):
+    """The sensor loop with two servers that answer at once and a round every 0.2 seconds."""
+    seen: list[tuple[float, str]] = []
+
+    async def poll(server, key):
+        seen.append((time.monotonic(), server["id"]))
+
+    ctx = SimpleNamespace(
+        db=_Db(), config=SimpleNamespace(ipmi=SimpleNamespace(poll_interval=0.2)),
+    )
+    monkeypatch.setattr("backend.modules.get_ctx", lambda: ctx)
+    monkeypatch.setattr("backend.main.auth", SimpleNamespace(get_encryption_key=lambda: b""))
+    monkeypatch.setattr(sensor_tasks, "_poll_one_server", poll)
+    monkeypatch.setattr(sensor_tasks, "_next_retry", {})
+    monkeypatch.setattr(sensor_tasks, "_reads_to_come", {})
+    return seen
+
+
+async def _run_loop_for(seconds: float, meanwhile=None) -> None:
+    task = asyncio.create_task(sensor_tasks.sensor_polling_loop())
+    await asyncio.sleep(0.05)
+    if meanwhile:
+        await meanwhile()
+    await asyncio.sleep(seconds)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_a_server_read_out_of_turn_leaves_the_rounds_of_the_others_alone(rounds):
+    async def wake_often():
+        for _ in range(5):
+            sensor_tasks.wake_loop("alive")
+            await asyncio.sleep(0.05)
+
+    await _run_loop_for(0.02, wake_often)
+
+    others = [t for t, name in rounds if name == "dead"]
+    assert len(others) == 2, "its first read, and the round 0.2 seconds later"
+    assert 0.15 < others[1] - others[0] < 0.3
+    assert sum(name == "alive" for _, name in rounds) >= 6
+
+
+async def test_all_the_servers_are_read_at_once_when_none_is_named(rounds):
+    async def wake():
+        sensor_tasks.wake_loop()
+
+    await _run_loop_for(0.05, wake)
+    assert sorted(name for _, name in rounds) == ["alive", "alive", "dead", "dead"]
+
+
+async def test_the_new_speed_is_read_twice_after_a_change(rounds, monkeypatch):
+    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.03, 0.06))
+
+    async def change():
+        sensor_tasks.read_after_change("alive")
+
+    await _run_loop_for(0.09, change)
+    assert [name for _, name in rounds].count("alive") == 3
+    assert [name for _, name in rounds].count("dead") == 1
+
+
+async def test_only_the_last_of_many_changes_is_read_again(rounds, monkeypatch):
+    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.03, 0.06))
+
+    async def change():
+        for _ in range(4):
+            sensor_tasks.read_after_change("alive")
+
+    await _run_loop_for(0.09, change)
+    assert [name for _, name in rounds].count("alive") == 3
+
+
+async def test_a_removed_server_is_not_read_again(rounds, monkeypatch):
+    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.03, 0.06))
+
+    async def change_and_remove():
+        sensor_tasks.read_after_change("alive")
+        sensor_tasks.forget_server("alive")
+
+    await _run_loop_for(0.09, change_and_remove)
+    assert [name for _, name in rounds].count("alive") == 1
+    assert "alive" not in sensor_tasks._reads_to_come
 
 
 async def test_a_poll_asked_for_while_one_is_going_comes_after_it():

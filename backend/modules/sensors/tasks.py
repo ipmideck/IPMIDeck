@@ -10,7 +10,7 @@ from functools import partial
 
 from backend.core.ipmitool import IpmitoolMissingError
 from backend.core.notifications import notifier
-from backend.core.polling import ServerPolls
+from backend.core.polling import ServerPolls, still_at
 
 logger = logging.getLogger("ipmideck.modules.sensors")
 
@@ -33,6 +33,7 @@ _announced: set[tuple[str, str]] = set()
 def forget_server(server_id: str) -> None:
     """Drop a deleted server's poll state."""
     _next_retry.pop(server_id, None)
+    _cancel_reads(server_id)
     for key in [k for k in _announced if k[0] == server_id]:
         _announced.discard(key)
 
@@ -59,16 +60,43 @@ async def _announce_heat(ctx, server_id: str, readings: list[dict]) -> None:
             )
 
 
-# Wake signal — callers (e.g. fanpilot routes that just changed fan state) can call
-# wake_loop() to make the sensor loop run its next poll immediately instead of waiting
-# up to poll_interval seconds. Initialized lazily inside the loop's event loop.
+# Wake signal: wake_loop() makes the sensor loop run its next poll immediately instead of
+# waiting up to poll_interval seconds. Initialized lazily inside the loop's event loop.
 _wake_event: asyncio.Event | None = None
+# The servers it was woken for. Empty when it was for all of them.
+_woken_for: set[str] = set()
+_wake_all = False
+
+# When the sensors are read again after the speed of the fans was changed: they take some seconds
+# to get there, and the BMC to say so. A read right after the change would still give the old RPM.
+_AFTER_CHANGE_SECONDS = (3.0, 8.0)
+_reads_to_come: dict[str, list[asyncio.TimerHandle]] = {}
 
 
-def wake_loop() -> None:
-    """Signal the sensor loop to start its next poll immediately."""
-    if _wake_event is not None:
-        _wake_event.set()
+def wake_loop(server_id: str | None = None) -> None:
+    """Have the sensors of a server read now, or of all of them."""
+    global _wake_all
+    if _wake_event is None:
+        return
+    if server_id is None:
+        _wake_all = True
+    else:
+        _woken_for.add(server_id)
+    _wake_event.set()
+
+
+def read_after_change(server_id: str) -> None:
+    """Have the open pages see the new RPM without waiting for the next poll."""
+    _cancel_reads(server_id)
+    loop = asyncio.get_running_loop()
+    _reads_to_come[server_id] = [
+        loop.call_later(seconds, wake_loop, server_id) for seconds in _AFTER_CHANGE_SECONDS
+    ]
+
+
+def _cancel_reads(server_id: str) -> None:
+    for read in _reads_to_come.pop(server_id, []):
+        read.cancel()
 
 
 async def mark_reachable(ctx, server_id: str, online: bool) -> None:
@@ -81,14 +109,8 @@ async def mark_reachable(ctx, server_id: str, online: bool) -> None:
     else:
         await ctx.db.execute("UPDATE servers SET is_online = 0 WHERE id = ?", (server_id,))
     await ctx.db.commit()
-    await ctx.ws.broadcast_server_status(server_id, online)
-
-
-async def _still_at(ctx, server: dict) -> bool:
-    """False when a read ends after the server was removed or got another address: it says
-    nothing about the machine that is there now."""
-    now = await ctx.db.fetchone("SELECT host FROM servers WHERE id = ?", (server["id"],))
-    return bool(now) and now["host"] == server["host"]
+    if await ctx.db.fetchone("SELECT 1 FROM servers WHERE id = ?", (server_id,)):
+        await ctx.ws.broadcast_server_status(server_id, online)
 
 
 async def _poll_one_server(server: dict, key) -> None:
@@ -111,7 +133,7 @@ async def _poll_one_server(server: dict, key) -> None:
 
         # Read sensors
         readings = await ctx.ipmi.get_sensor_readings(host, user, pwd)
-        if not await _still_at(ctx, server):
+        if not await still_at(ctx, server):
             return
         now = datetime.now(timezone.utc).isoformat()
 
@@ -144,49 +166,56 @@ async def _poll_one_server(server: dict, key) -> None:
             }
             for r in readings
         }
-        await ctx.ws.broadcast_sensor_update(server_id, sensors_dict, now)
-
-        await _announce_heat(ctx, server_id, readings)
-        notifier.readings(server_id, readings, _ALERT_AT, _ALERT_OVER_BELOW)
-
         # Success — clear any cooldown so a recovered server resumes polling immediately.
         _next_retry.pop(server_id, None)
+        if not await still_at(ctx, server):  # it can be removed during the writes above
+            return
+        notifier.readings(server_id, readings, _ALERT_AT, _ALERT_OVER_BELOW)
+        await ctx.ws.broadcast_sensor_update(server_id, sensors_dict, now)
+        await _announce_heat(ctx, server_id, readings)
 
     except TimeoutError:
-        if not await _still_at(ctx, server):
+        if not await still_at(ctx, server):
             return
         logger.warning("Sensor poll timeout for server %s", server_id)
-        notifier.unreachable(server_id)
-        await mark_reachable(ctx, server_id, False)
         # Non-blocking cooldown — skip this server on subsequent cycles until it expires.
         _next_retry[server_id] = time.monotonic() + _COOLDOWN_SECONDS
+        notifier.unreachable(server_id)
+        await mark_reachable(ctx, server_id, False)
     except Exception as e:
-        if not await _still_at(ctx, server):
+        if not await still_at(ctx, server):
             return
+        # Non-blocking cooldown — skip this server on subsequent cycles until it expires.
+        _next_retry[server_id] = time.monotonic() + _COOLDOWN_SECONDS
         # A missing ipmitool was already reported once by the service; a traceback per poll
         # per server would bury that one useful line.
         if not isinstance(e, IpmitoolMissingError):
             logger.exception("Error polling server %s", server_id)
             notifier.unreachable(server_id)
         await mark_reachable(ctx, server_id, False)
-        # Non-blocking cooldown — skip this server on subsequent cycles until it expires.
-        _next_retry[server_id] = time.monotonic() + _COOLDOWN_SECONDS
 
 
 async def sensor_polling_loop():
     """Main polling loop — runs until cancelled."""
     from backend.modules import get_ctx
 
-    global _running, _wake_event
+    global _running, _wake_event, _wake_all
     _running = True
     # Init the wake signal inside this loop's event loop. A wake_loop() call before
     # this point is a no-op (best-effort, not load-bearing).
     _wake_event = asyncio.Event()
     polls = ServerPolls()
     woken = False
+    next_round = 0.0
     logger.info("Sensor polling loop started")
 
     while _running:
+        # Being woken for one server neither reads the others nor puts off their next round.
+        everyone = _wake_all or time.monotonic() >= next_round
+        asked, _wake_all = set(_woken_for), False
+        _woken_for.clear()
+        if everyone:
+            next_round = time.monotonic() + get_ctx().config.ipmi.poll_interval
         try:
             ctx = get_ctx()  # Look up fresh inside the loop body (Decision J)
             servers = await ctx.db.fetchall(
@@ -195,7 +224,10 @@ async def sensor_polling_loop():
 
             # Non-blocking cooldown filter — skip servers still on cooldown (LOW #11). No sleep.
             now_mono = time.monotonic()
-            due = [s for s in servers if _next_retry.get(s["id"], 0.0) <= now_mono]
+            due = [
+                s for s in servers
+                if (everyone or s["id"] in asked) and _next_retry.get(s["id"], 0.0) <= now_mono
+            ]
 
             # Load the encryption key ONCE per cycle and reuse across all due servers.
             key = None
@@ -219,13 +251,11 @@ async def sensor_polling_loop():
         except Exception:
             logger.exception("Error in sensor polling loop")
 
-        # Sleep until the next interval OR until a user action calls wake_loop()
-        # (e.g. fanpilot set_mode). The wake_for/timeout pattern matches fanpilot.
-        # Re-fetch ctx so the timeout is valid even if the try block above raised
-        # before binding ctx (Decision J — fresh lookup, never a stale binding).
-        poll_interval = get_ctx().config.ipmi.poll_interval
+        # Sleep until the next round OR until a user action calls wake_loop().
         try:
-            await asyncio.wait_for(_wake_event.wait(), timeout=poll_interval)
+            await asyncio.wait_for(
+                _wake_event.wait(), timeout=max(0.0, next_round - time.monotonic())
+            )
         except asyncio.TimeoutError:
             pass
         except asyncio.CancelledError:

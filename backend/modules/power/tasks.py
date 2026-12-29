@@ -22,7 +22,7 @@ from functools import partial
 
 from backend.core.ipmitool import IpmitoolMissingError
 from backend.core.notifications import notifier
-from backend.core.polling import ServerPolls
+from backend.core.polling import ServerPolls, still_at
 
 logger = logging.getLogger("ipmideck.modules.power")
 
@@ -63,19 +63,24 @@ async def _poll_one_server(server: dict, key) -> None:
 
         status = await ctx.ipmi.get_power_status(host, user, pwd)
 
-        # Broadcast (and cache in _last_power for the on-connect snapshot replay). This is
-        # the single source of truth consumed by usePowerStore on the frontend.
-        await ctx.ws.broadcast_power_status(server_id, status)
-        notifier.power(server_id, status)
-
         # Success — clear any cooldown so a recovered server resumes polling immediately.
         _next_retry.pop(server_id, None)
+        if not await still_at(ctx, server):
+            return
+        # Broadcast (and cache in _last_power for the on-connect snapshot replay). This is
+        # the single source of truth consumed by usePowerStore on the frontend.
+        notifier.power(server_id, status)
+        await ctx.ws.broadcast_power_status(server_id, status)
 
     except TimeoutError:
+        if not await still_at(ctx, server):
+            return
         logger.warning("Power-status poll timeout for server %s", server_id)
         # Non-blocking cooldown — skip this server on subsequent cycles until it expires.
         _next_retry[server_id] = time.monotonic() + _COOLDOWN_SECONDS
     except Exception as e:
+        if not await still_at(ctx, server):
+            return
         # A missing ipmitool was already reported once by the service.
         if not isinstance(e, IpmitoolMissingError):
             logger.exception("Error polling power status for server %s", server_id)

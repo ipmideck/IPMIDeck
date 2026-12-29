@@ -23,7 +23,7 @@ from backend.modules.fanpilot.engine import (
     clean_sensor_names,
     normalize_profile_sensors,
 )
-from backend.modules.fanpilot.groups import groups_fit, load_layout, save_groups, set_every_fan
+from backend.modules.fanpilot.groups import drive_fans, groups_fit, load_layout, save_groups
 from backend.modules.fanpilot.tasks import (
     announce_state,
     detection_state,
@@ -36,7 +36,7 @@ from backend.modules.fanpilot.tasks import (
     take_fan_lock,
     wake_loop,
 )
-from backend.modules.sensors.tasks import wake_loop as wake_sensor_loop
+from backend.modules.sensors.tasks import read_after_change
 
 router = APIRouter()
 
@@ -300,11 +300,10 @@ async def update_profile(profile_id: ProfileId, body: ProfileUpdate, lang: str =
     await ctx.db.execute(f"UPDATE fan_profiles SET {', '.join(updates)} WHERE id = ?", tuple(params))
     await ctx.db.commit()
     # Wake the loop so any server currently running this profile applies the new
-    # curve/hysteresis/safety within ~1s instead of waiting up to 30s. Also wake the
-    # sensor loop so the resulting RPM change reaches the UI within ~5s instead of
-    # up to one poll interval.
+    # curve/hysteresis/safety at once instead of waiting up to 30s.
+    for server in await ctx.db.fetchall("SELECT host FROM servers WHERE fanpilot_enabled = 1"):
+        ctx.ipmi.hurry(server["host"])
     wake_loop()
-    wake_sensor_loop()
     return {"success": True}
 
 
@@ -466,6 +465,7 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
     # success-honesty fix). 'auto' clears the speed (NULL); 'fanpilot' leaves speed NULL
     # (fanpilot_profile_id already captures that case).
     half_done = False
+    ctx.ipmi.hurry(host)
     lock = await take_fan_lock(server_id)  # a write of the loop may be going on
     if lock is None:
         return {"success": False, "error": t("ipmi_timeout", lang)}
@@ -490,17 +490,11 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
                 set_last_state(server_id, "auto")
         elif body.mode == "manual":
             speed = body.manual_speed if body.manual_speed is not None else 50
-            mode_res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=True, vendor=vendor)
-            speed_res = None
-            if mode_res is None or mode_res.ok:
-                speed_res = await set_every_fan(ctx, server_id, (host, user, pwd), speed, vendor)
-            write_ok = (mode_res is None or mode_res.ok) and (speed_res is None or speed_res.ok)
-            argv_echo = _fan_argv_echo(mode_res, speed_res)
-            if not write_ok:
-                # Surface the rejected write's detail; prefer the speed result's message.
-                failed = speed_res if (speed_res is not None and not speed_res.ok) else mode_res
-                write_detail = failed.detail if failed is not None else ""
-                no_answer = failed is not None and failed.kind == "transient"
+            res = await drive_fans(ctx, server_id, (host, user, pwd), vendor, speed)
+            write_ok = res.ok
+            argv_echo = _fan_argv_echo(res)
+            write_detail = "" if write_ok else res.detail
+            no_answer = res.kind == "transient"
             if write_ok:
                 await ctx.db.execute(
                     "UPDATE servers SET fanpilot_enabled = 0, "
@@ -513,7 +507,7 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
             # reality, not a write that didn't take effect. A BMC that was on automatic goes back
             # to it: in manual mode it would hold its last speed with nobody watching. An answer
             # that got lost counts too: the command may have arrived.
-            half_done = not write_ok and (speed_res is not None or no_answer)
+            half_done = not write_ok and res.kind != "unsupported"
         elif body.mode == "fanpilot":
             profile_id = body.profile_id
             if not profile_id:
@@ -564,11 +558,11 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
     if write_ok:
         notifier.fan_mode_changed(server_id)
     if body.mode in ("fanpilot", "groups"):
-        # The first tick happens within ~1s instead of up to 30s.
+        # The first tick happens at once instead of up to 30s later.
+        ctx.ipmi.hurry(host)
         wake_loop()
-    # Every mode changes fan state on the BMC, so wake the sensor loop to read back the new RPMs within ~5s instead of
-    # waiting up to one poll interval.
-    wake_sensor_loop()
+    else:
+        read_after_change(server_id)
 
     # Log the REAL outcome — 'rejected' (with the BMC detail in error_message) when the
     # immediate write was refused, 'success' otherwise. Never an unconditional 'success'.

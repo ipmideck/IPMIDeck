@@ -9,6 +9,17 @@ from collections.abc import Awaitable, Callable
 logger = logging.getLogger("ipmideck.polling")
 
 
+async def still_at(ctx, server: dict) -> bool:
+    """False when a read ends after the server was removed or got another address: it says
+    nothing about the machine that is there now.
+
+    Ask right before keeping anything about the server, with no await in between: the removal
+    clears it only once.
+    """
+    now = await ctx.db.fetchone("SELECT host FROM servers WHERE id = ?", (server["id"],))
+    return bool(now) and now["host"] == server["host"]
+
+
 class ServerPolls:
     """At most one poll at a time for each server.
 

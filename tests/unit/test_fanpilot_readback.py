@@ -20,9 +20,13 @@ retry backoff doesn't actually wait. Synthetic host 192.0.2.10 (RFC5737).
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
+import pytest
+
 import backend.core.crypto as crypto_mod
 import backend.main as main_mod
-from backend.core.ipmi_service import FanWriteResult
+from backend.core.ipmi_service import FanWriteResult, IPMIService
 from backend.modules import ModuleContext, get_ctx, set_ctx
 from backend.modules.fanpilot import tasks as fp_tasks
 
@@ -50,13 +54,14 @@ class _SeqIPMI:
         self,
         speed_results: list[FanWriteResult] | None = None,
         mode_results: list[FanWriteResult] | None = None,
-        readings: list[dict] | None = None,
     ) -> None:
         self._speed_q = list(speed_results or [])
         self._mode_q = list(mode_results or [])
         self.speed_calls: list[dict] = []
         self.mode_calls: list[dict] = []
-        self._readings = readings or []
+
+    set_fans = IPMIService.set_fans  # one command after the other
+    hurry = IPMIService.hurry
 
     async def set_fan_mode(self, host, user, password, manual, vendor="dell"):
         self.mode_calls.append({"manual": manual, "vendor": vendor})
@@ -66,14 +71,22 @@ class _SeqIPMI:
         self.speed_calls.append({"speed": speed_pct, "vendor": vendor})
         return self._speed_q.pop(0) if self._speed_q else _ok()
 
-    async def get_sensor_readings(self, host, user, password):
-        return self._readings
-
 
 class _FakeWS:
     def __init__(self) -> None:
         self.alerts: list[dict] = []
         self.status: list[dict] = []
+        self.known: dict = {"sensors": {}, "read_at": None}
+
+    def last_known(self, server_id):
+        return self.known
+
+    def read(self, rpm: float) -> None:
+        """The sensors are read now, and the fans are at this speed."""
+        self.known = {
+            "sensors": {"Fan1": {"type": "fan", "value": rpm}},
+            "read_at": datetime.now(timezone.utc).isoformat(),
+        }
 
     async def broadcast_alert(self, server_id, severity, sensor, message, value, **_words):
         self.alerts.append({"server_id": server_id, "severity": severity, "value": value})
@@ -289,8 +302,8 @@ async def test_accepted_write_unverified_readback_no_recovery(monkeypatch):
     """An accepted write whose RPM is not confirmed -> command_log result='applied_unverified'
     and NO recovery (read-back is best-effort, never a trip — D-P03-02)."""
     _patch_imports(monkeypatch)
-    # Accepted write; no readable fan RPM next tick (inconclusive).
-    ipmi = _SeqIPMI(speed_results=[_ok()], readings=[])
+    # Accepted write; the sensors have not been read since (inconclusive).
+    ipmi = _SeqIPMI(speed_results=[_ok()])
     ws = _FakeWS()
     db, prev = _install(ipmi, ws)
     try:
@@ -412,86 +425,34 @@ def test_source_last_seen_cleared_in_recovery():
 # read-back still NEVER trips recovery.
 
 
-async def test_readback_down_command_updrift_not_confirmed(monkeypatch):
-    """An accepted DOWN command whose measured RPM drifts UP is NOT labeled 'confirmed'.
-
-    First write a high speed (establish a last-commanded baseline), then a LOWER speed whose
-    next-tick RPM rises (above the dead-band). Because the command was a decrease, an upward
-    RPM move is the WRONG direction -> stays 'applied_unverified'.
-    """
+@pytest.mark.parametrize("first,then,rpm,result", [
+    (90, 30, 700.0, "confirmed"),
+    (30, 90, 1800.0, "confirmed"),
+    (90, 30, 1500.0, "applied_unverified"),  # slower was asked, and they went faster
+    (30, 90, 1100.0, "applied_unverified"),  # no more than the noise of the sensor
+    (50, 50, 1800.0, "applied_unverified"),  # nothing was changed: it says nothing
+    (90, 30, None, "applied_unverified"),  # not read since
+])
+async def test_the_fans_are_confirmed_only_when_they_went_the_right_way(
+    monkeypatch, first, then, rpm, result
+):
     _patch_imports(monkeypatch)
-    fp_tasks._last_commanded_speed.pop("srv-c12", None)
-    fp_tasks._pending_readback.pop("srv-c12", None)
-    # Baseline RPM read BEFORE each write is 1000; the read-back tick sees 1500 (drifted UP).
-    low_rpm = [{"type": "fan", "value": 1000.0}]
-    high_rpm = [{"type": "fan", "value": 1500.0}]
     srv = _server_row(server_id="srv-c12")
+    ipmi, ws = _SeqIPMI(), _FakeWS()
+    db, prev = _install(ipmi, ws)
     try:
-        # First command: high speed 90 (baseline read = 1000 RPM).
-        ipmi1 = _SeqIPMI(speed_results=[_ok()], readings=low_rpm)
-        ws = _FakeWS()
-        db, prev = _install(ipmi1, ws)
-        await fp_tasks._apply_fan_write(get_ctx(), srv, 90)
-        if prev is not None:
-            set_ctx(prev)
-        # Second command: LOWER speed 30 (baseline read = 1000 RPM again).
-        ipmi2 = _SeqIPMI(speed_results=[_ok()], readings=low_rpm)
-        db2, prev2 = _install(ipmi2, ws)
-        await fp_tasks._apply_fan_write(get_ctx(), srv, 30)
-        # Read-back tick: RPM drifted UP to 1500 (wrong direction for a down-command).
-        ipmi3 = _SeqIPMI(readings=high_rpm)
-        set_ctx(ModuleContext(db=db2, ipmi=ipmi3, ws=ws, config=None))
+        await fp_tasks._apply_fan_write(get_ctx(), srv, first)
+        ws.read(1000.0)
+        await fp_tasks._apply_fan_write(get_ctx(), srv, then)
+        if rpm:
+            ws.read(rpm)
         await fp_tasks._readback_confirm(get_ctx(), srv)
-        results = _command_log_results(db2)
     finally:
         fp_tasks._last_commanded_speed.pop("srv-c12", None)
         fp_tasks._pending_readback.pop("srv-c12", None)
-        if prev2 is not None:
-            set_ctx(prev2)
-    assert "confirmed" not in results, (
-        f"a down-command with up-drift must NOT be 'confirmed'; got {results}"
-    )
-    assert "applied_unverified" in results
-
-
-async def test_readback_same_target_not_falsely_confirmed(monkeypatch):
-    """When the target is UNCHANGED vs last commanded, the directional check is SKIPPED.
-
-    No thermal-safety change occurred, so a directional 'confirmed' must not be claimed even
-    if RPM moved — result stays 'applied_unverified'.
-    """
-    _patch_imports(monkeypatch)
-    fp_tasks._last_commanded_speed.pop("srv-c12b", None)
-    fp_tasks._pending_readback.pop("srv-c12b", None)
-    low_rpm = [{"type": "fan", "value": 1000.0}]
-    high_rpm = [{"type": "fan", "value": 1800.0}]
-    srv = _server_row(server_id="srv-c12b")
-    prev2 = None
-    try:
-        # First command: 50 (baseline read 1000), establishes last-commanded=50.
-        ipmi1 = _SeqIPMI(speed_results=[_ok()], readings=low_rpm)
-        ws = _FakeWS()
-        db, prev = _install(ipmi1, ws)
-        await fp_tasks._apply_fan_write(get_ctx(), srv, 50)
         if prev is not None:
             set_ctx(prev)
-        # Second command: SAME target 50 (baseline read 1000) -> direction undefined.
-        ipmi2 = _SeqIPMI(speed_results=[_ok()], readings=low_rpm)
-        db2, prev2 = _install(ipmi2, ws)
-        await fp_tasks._apply_fan_write(get_ctx(), srv, 50)
-        # Read-back tick: RPM moved up, but target was unchanged -> not 'confirmed'.
-        ipmi3 = _SeqIPMI(readings=high_rpm)
-        set_ctx(ModuleContext(db=db2, ipmi=ipmi3, ws=ws, config=None))
-        await fp_tasks._readback_confirm(get_ctx(), srv)
-        results = _command_log_results(db2)
-    finally:
-        fp_tasks._last_commanded_speed.pop("srv-c12b", None)
-        fp_tasks._pending_readback.pop("srv-c12b", None)
-        if prev2 is not None:
-            set_ctx(prev2)
-    assert "confirmed" not in results, (
-        f"an unchanged target must not be falsely 'confirmed'; got {results}"
-    )
+    assert _command_log_results(db) == [result]
 
 
 def test_last_commanded_speed_cleared_on_shutdown():

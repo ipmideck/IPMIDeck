@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 import backend.main as bm
+from backend.api import server_routes
 from backend.modules.fanpilot import tasks as fanpilot_tasks
 from backend.modules.power import routes as power_routes
 from backend.modules.power import tasks as power_tasks
@@ -45,6 +48,59 @@ def test_deleting_a_server_clears_every_tracker(client):
     # deleted server were replayed to every newly connected client.
     assert server_id not in bm.ws_manager._last_sensor
     assert server_id not in bm.ws_manager._last_power
+
+
+def _nothing_kept(server_id: str) -> None:
+    for tracker in (
+        sensor_tasks._next_retry, power_tasks._next_retry, sel_tasks._last_seen_sel_id,
+        bm.ws_manager._last_sensor, bm.ws_manager._last_power, bm.ws_manager._last_reachable,
+    ):
+        assert server_id not in tracker
+
+
+@pytest.mark.parametrize("answers", [True, False])
+@pytest.mark.parametrize("read", ["get_sensor_readings", "get_power_status", "get_sel"])
+def test_a_read_that_ends_after_the_removal_keeps_nothing(client, monkeypatch, read, answers):
+    server_id = _create_server(client)
+    server = dict(client.portal.call(
+        bm.db.fetchone, "SELECT * FROM servers WHERE id = ?", (server_id,)
+    ))
+    real = getattr(bm.ipmi_service, read)
+
+    async def removed_meanwhile(*args):
+        answer = await real(*args)
+        await server_routes.delete_server(server_id)
+        if not answers:
+            raise TimeoutError
+        return answer
+
+    monkeypatch.setattr(bm.ipmi_service, read, removed_meanwhile)
+    key = bm.auth.get_encryption_key()
+    if read == "get_sel":
+        client.portal.call(
+            sel_tasks._poll_one_server, {**server, "username": "root", "password": "x"}
+        )
+    else:
+        tasks = sensor_tasks if read == "get_sensor_readings" else power_tasks
+        client.portal.call(tasks._poll_one_server, server, key)
+    _nothing_kept(server_id)
+
+
+def test_a_server_removed_while_its_readings_are_stored_keeps_nothing(client, monkeypatch):
+    server_id = _create_server(client)
+    server = dict(client.portal.call(
+        bm.db.fetchone, "SELECT * FROM servers WHERE id = ?", (server_id,)
+    ))
+    real = sensor_tasks.mark_reachable
+
+    async def removed_meanwhile(ctx, sid, online):
+        if sid == server_id:
+            await server_routes.delete_server(server_id)
+        await real(ctx, sid, online)
+
+    monkeypatch.setattr(sensor_tasks, "mark_reachable", removed_meanwhile)
+    client.portal.call(sensor_tasks._poll_one_server, server, bm.auth.get_encryption_key())
+    _nothing_kept(server_id)
 
 
 def test_deleting_a_server_releases_its_command_lock(client):

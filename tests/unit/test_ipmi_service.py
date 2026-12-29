@@ -11,10 +11,13 @@ asyncio_mode="auto" (pyproject) => async tests need NO decorator.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
+from backend.core import ipmi_service
 from backend.core.ipmi_service import (
+    READ_RETRY_SECONDS,
     FanWriteResult,
     LocalIPMIService,
     classify_ipmi_error,
@@ -669,12 +672,16 @@ class _SlowBMC:
         self.sensors = self.ELIST
         self.with_saved_list = self.ELIST
         self.failing: str | None = None
+        self.says = ""  # what ipmitool prints as an error
+        self.series: list[list[str]] = []  # the commands sent in one session, each time
         self.running = 0
         self.seconds = seconds
 
         async def create(*argv, **_kwargs):
             command = " ".join(argv[argv.index("-E") + 1:])
             self.commands.append(command)
+            if command.startswith("exec "):
+                self.series.append(Path(argv[-1]).read_text().splitlines())
             return _Answer(self, command)
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
@@ -690,20 +697,28 @@ class _SlowBMC:
 class _Answer:
     def __init__(self, bmc: _SlowBMC, command: str):
         self.bmc, self.command, self.returncode = bmc, command, None
+        self.ended = asyncio.Event()
 
     async def communicate(self):
         assert self.bmc.running == 0, "two commands reached the BMC at once"
         self.bmc.running += 1
         try:
-            await asyncio.sleep(self.bmc.seconds)
+            await asyncio.wait_for(self.ended.wait(), self.bmc.seconds)
+            return b"", b""
+        except TimeoutError:
+            pass
         finally:
             self.bmc.running -= 1
         failed = self.bmc.failing is not None and self.bmc.failing in self.command
         self.returncode = 1 if failed else 0
-        return self.bmc.answer(self.command).encode(), b""
+        return self.bmc.answer(self.command).encode(), self.bmc.says.encode() if failed else b""
 
     def kill(self):
         self.returncode = -9
+        self.ended.set()
+
+    def send_signal(self, _signal):
+        self.kill()
 
     async def wait(self):
         return self.returncode
@@ -743,6 +758,124 @@ async def test_a_cancelled_change_does_not_hold_the_reads_back(monkeypatch):
     await first
     assert await asyncio.wait_for(svc.get_power_status(*_BMC_LOGIN), timeout=1) == "on"
     assert bmc.commands == ["fru print", "chassis power status"]
+
+
+# === One session for a whole change ===
+
+
+@pytest.mark.parametrize("vendor,every,each,sent", [
+    ("dell", None, {0: 30, 5: 100}, [
+        "raw 0x30 0x30 0x01 0x00", "raw 0x30 0x30 0x02 0x00 0x1e", "raw 0x30 0x30 0x02 0x05 0x64",
+    ]),
+    ("dell", 40, None, ["raw 0x30 0x30 0x01 0x00", "raw 0x30 0x30 0x02 0xff 0x28"]),
+    ("supermicro", 40, {2: 40}, [
+        "raw 0x30 0x45 0x01 0x01", "raw 0x30 0x70 0x66 0x01 0x00 0x28",
+        "raw 0x30 0x70 0x66 0x01 0x01 0x28", "raw 0x30 0x70 0x66 0x01 0x02 0x28",
+    ]),
+    ("ibm", 40, None, ["raw 0x3a 0x07 0x01 0x28 0x00", "raw 0x3a 0x07 0x02 0x28 0x00"]),
+])
+async def test_a_change_of_speed_takes_one_session(monkeypatch, vendor, every, each, sent):
+    """Opening the session is most of the time of a command: a server with six fans took seven."""
+    bmc = _SlowBMC(monkeypatch)
+    svc = LocalIPMIService()
+    result = await svc.set_fans(*_BMC_LOGIN, every, each, vendor=vendor)
+    assert result.ok and bmc.series == [sent] and len(bmc.commands) == 1
+    assert not Path(bmc.commands[0].split(" ", 1)[1]).exists()
+
+
+_REFUSED = "Unable to send RAW command (channel=0x0 netfn=0x30 lun=0x0 cmd=0x30 rsp=0x{}): No"
+
+
+@pytest.mark.parametrize("says", [
+    _REFUSED.format("d4"),
+    f"{_REFUSED.format('c0')}\n{_REFUSED.format('cc')}",  # busy for one fan, refused for the other
+])
+async def test_a_refused_command_of_the_series_is_final(monkeypatch, says):
+    bmc = _SlowBMC(monkeypatch)
+    bmc.failing, bmc.says = "exec", says
+    result = await LocalIPMIService().set_fans(*_BMC_LOGIN, None, {0: 30, 1: 40})
+    assert (result.ok, result.kind) == (False, "rejected") and len(bmc.commands) == 1
+
+
+@pytest.mark.parametrize("says", [
+    _REFUSED.format("c0"), "Invalid command: exec", "Error: Unable to establish IPMI v2 session",
+])
+async def test_a_series_that_does_not_get_through_goes_one_command_at_a_time(monkeypatch, says):
+    bmc = _SlowBMC(monkeypatch)
+    bmc.failing, bmc.says = "exec", says
+    result = await LocalIPMIService().set_fans(*_BMC_LOGIN, None, {0: 30, 1: 40})
+    assert result.ok and bmc.commands[1:] == bmc.series[0] and len(bmc.series[0]) == 3
+
+
+async def test_a_command_without_an_answer_is_not_a_success(monkeypatch):
+    """Some versions of ipmitool report only how the last command of the series went."""
+    lost = "Unable to send RAW command (channel=0x0 netfn=0x30 lun=0x0 cmd=0x30)"
+    _patch_capturing_create(monkeypatch, _FakeProc(rc=0, out=b"\n\n", err=lost.encode()))
+    result = await LocalIPMIService()._run_series(*_BMC_LOGIN, [["raw", "0x30"]] * 3)
+    assert (result.ok, result.kind) == (False, "transient")
+
+
+async def test_a_silent_bmc_does_not_cost_one_timeout_for_each_fan(monkeypatch):
+    bmc = _SlowBMC(monkeypatch, seconds=60)
+    svc = LocalIPMIService()
+    svc.timeout = 0.01
+    monkeypatch.setattr(ipmi_service, "NEXT_COMMAND_SECONDS", 0.0)
+    result = await svc.set_fans(*_BMC_LOGIN, None, dict.fromkeys(range(6), 30))
+    assert (result.ok, result.kind) == (False, "transient") and len(bmc.commands) == 3
+
+
+# === A read that takes long gives way ===
+
+
+async def _click(svc, bmc) -> None:
+    """Somebody changes the fans of a server that is being read."""
+    commands = len(bmc.commands)
+    read = asyncio.create_task(svc.get_fru(*_BMC_LOGIN))
+    async with asyncio.timeout(1):
+        while len(bmc.commands) == commands:
+            await asyncio.sleep(0.001)
+    svc.hurry("192.0.2.10")
+    assert (await svc.set_fans(*_BMC_LOGIN, 40)).ok
+    await read
+
+
+async def test_a_long_read_is_stopped_for_a_click_and_made_again(monkeypatch):
+    monkeypatch.setattr(ipmi_service, "HURRY_SECONDS", 0.02)
+    bmc = _SlowBMC(monkeypatch, seconds=0.05)
+    svc = LocalIPMIService()
+    for _ in range(3):
+        await _click(svc, bmc)
+    kinds = [c.split()[0] for c in bmc.commands]
+    # The third time in a minute it is left to finish: a BMC has few sessions.
+    assert kinds == ["fru", "exec", "fru"] * 2 + ["fru", "exec"]
+    assert svc.hurry("198.51.100.1") is None  # one that was never talked to
+
+
+async def test_reads_wait_for_the_command_that_was_announced(monkeypatch):
+    bmc = _SlowBMC(monkeypatch)
+    svc = LocalIPMIService()
+    await svc.get_power_status(*_BMC_LOGIN)
+    svc.hurry("192.0.2.10")
+    read = asyncio.create_task(svc.get_fru(*_BMC_LOGIN))
+    await asyncio.sleep(READ_RETRY_SECONDS)
+    await svc.set_fan_mode(*_BMC_LOGIN, manual=False)
+    assert [c.split()[0] for c in bmc.commands] == ["chassis", "raw"]
+    read.cancel()
+
+
+async def test_a_read_with_the_saved_list_is_not_stopped(monkeypatch):
+    """It ends soon, and stopping one costs the BMC a session."""
+    bmc = _SlowBMC(monkeypatch)
+    svc = LocalIPMIService()
+    await _read_sensors(svc)
+    bmc.seconds = 0.03
+    bmc.commands.clear()
+    read = asyncio.create_task(svc.get_sensor_readings(*_BMC_LOGIN))
+    await asyncio.sleep(0.005)
+    svc.hurry("192.0.2.10")
+    assert (await svc.set_fans(*_BMC_LOGIN, 40)).ok
+    await read
+    assert [c.split()[0] for c in bmc.commands] == ["-S", "exec"]
 
 
 async def _read_sensors(svc) -> list[str]:

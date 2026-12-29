@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager, nullcontext
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import partial
 
 from backend.core.ipmi_service import FanWriteResult, classify_ipmi_error, is_fan_capable
@@ -26,12 +26,12 @@ from backend.modules.fanpilot.groups import (
     SETTLE_SECONDS,
     DetectionStopped,
     detect_controls,
+    drive_fans,
     load_layout,
     mark_probing,
     save_controls,
-    set_every_fan,
 )
-from backend.modules.sensors.tasks import wake_loop as wake_sensor_loop
+from backend.modules.sensors.tasks import read_after_change
 
 logger = logging.getLogger("ipmideck.modules.fanpilot")
 
@@ -210,37 +210,18 @@ def fan_lock(server_id: str) -> asyncio.Lock:
 
 # How long someone in front of a page waits for the fans of a server.
 _CLICK_SECONDS = 10.0
-_clicks: dict[str, int] = {}  # server id -> how many are waiting
 
 
 async def take_fan_lock(server_id: str) -> asyncio.Lock | None:
     """fan_lock, already held: the caller releases it. None when it does not come free in time,
     because whoever has it is waiting for a BMC that does not answer."""
     lock = fan_lock(server_id)
-    _clicks[server_id] = _clicks.get(server_id, 0) + 1
     try:
         async with asyncio.timeout(_CLICK_SECONDS):
             await lock.acquire()
     except TimeoutError:
         return None
-    finally:
-        _clicks[server_id] -= 1
-        if not _clicks[server_id]:
-            del _clicks[server_id]
     return lock
-
-
-def _let_clicks_first(server_id: str) -> None:
-    """Before the command for one fan: whoever is waiting in front of a page goes first.
-
-    A server with a speed for each fan takes one command per fan, several seconds in all. The
-    loop starts again afterwards, also when the click changes nothing. A single command for all
-    the fans does not give way: it is how a hot server gets its 100%, and requests that keep
-    coming would put it off every time.
-    """
-    if server_id in _clicks:
-        wake_loop()
-        raise _Overtaken
 
 
 class _Overtaken(Exception):
@@ -430,20 +411,15 @@ async def _recover_to_bmc_auto(
         async with asyncio.timeout(_FAILSAFE_SECONDS):
             # Force manual mode and pin the configured speed (fail to full speed), or restore
             # BMC-auto fan mode (legacy behavior).
-            results = [
-                await ctx.ipmi.set_fan_mode(
-                    host, user, pwd, manual=mode == "fixed", vendor=vendor
-                )
-            ]
+            ctx.ipmi.hurry(host)
             if mode == "fixed":
-                results.append(
-                    await set_every_fan(ctx, server_id, (host, user, pwd), speed, vendor)
-                )
+                res = await drive_fans(ctx, server_id, (host, user, pwd), vendor, speed)
+            else:
+                res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=False, vendor=vendor)
         # The fail-safe applied only if ALL the writes were accepted.
-        failed = [r for r in results if r is not None and not r.ok]
-        ipmi_ok = not failed
+        ipmi_ok = res.ok
         # A write that got no answer is transient: the BMC did not refuse anything.
-        failsafe_rejected = any(r.kind != "transient" for r in failed)
+        failsafe_rejected = not res.ok and res.kind != "transient"
         if failsafe_rejected and not again:
             # The BMC accepted the connection but REJECTED the fail-safe command itself
             # (e.g. 0xd4 lockout). The loop's write_rejected path already broadcasts a
@@ -590,6 +566,7 @@ async def _set_auto(ctx, server) -> FanWriteResult:
 
     key = auth.get_encryption_key()
     user, password = (decrypt(server[k], key) for k in ("username_enc", "password_enc"))
+    ctx.ipmi.hurry(server["host"])
     try:
         return await ctx.ipmi.set_fan_mode(
             server["host"], user, password, manual=False, vendor=server["vendor"] or "dell"
@@ -697,8 +674,9 @@ async def _release_once(ctx, server) -> FanWriteResult:
 # === P0-3 read-back state ===
 # Per-server pending read-back record set by an ACCEPTED write and consumed on the NEXT
 # tick (D-P03-02: prefer next-tick directional compare — no latency in the write path).
-# Shape: {"target": int, "baseline_rpm": float | None}. baseline_rpm is the mean fan RPM
-# captured at command time so the next tick can check DIRECTIONAL movement. Cleared in
+# Shape: {"target": int, "baseline_rpm": float | None, "at": datetime}. baseline_rpm is the mean
+# fan RPM of the last read before the command, so the next tick can check DIRECTIONAL movement
+# with the last one after it. Neither asks the BMC again: that takes seconds. Cleared in
 # fanpilot_shutdown(). Read-back is best-effort and NEVER trips recovery.
 _pending_readback: dict[str, dict] = {}
 # C12: per-server last-COMMANDED speed (survives across ticks, unlike _pending_readback which
@@ -760,6 +738,16 @@ def _mean_fan_rpm(readings: list[dict]) -> float | None:
     return sum(rpms) / len(rpms)
 
 
+def _last_fan_rpm(ctx, server_id: str, after: datetime | None = None) -> float | None:
+    """Mean RPM of the last read of a server, or None if there is none (since ``after``)."""
+    if ctx.ws is None:
+        return None
+    last = ctx.ws.last_known(server_id)
+    if after and (not last["read_at"] or datetime.fromisoformat(last["read_at"]) <= after):
+        return None
+    return _mean_fan_rpm(list(last["sensors"].values()))
+
+
 async def _record_command_log(
     ctx, server_id: str, detail: str, result: str, error_message: str | None = None
 ) -> None:
@@ -812,9 +800,9 @@ async def _readback_confirm(ctx, server) -> None:
     """Best-effort RPM read-back of a PRIOR accepted write — observational, never a trip.
 
     Runs at the TOP of a tick for any server with a pending read-back from the previous
-    tick. Reads fan RPM (type=="fan"), compares DIRECTIONALLY vs the captured baseline with
+    tick. Takes the fan RPM (type=="fan") of the last read since that write, compares DIRECTIONALLY vs the captured baseline with
     a dead-band, and records command_log result='confirmed' (moved the right way) or
-    'applied_unverified' (no readable RPM / inconclusive / read error). NEVER calls
+    'applied_unverified' (no read since / no readable RPM / inconclusive). NEVER calls
     _recover_to_bmc_auto — read-back is the confirming layer, not a fail-safe trigger
     (D-P03-02 / Success Criterion #3).
     """
@@ -822,32 +810,18 @@ async def _readback_confirm(ctx, server) -> None:
     pending = _pending_readback.pop(server_id, None)
     if pending is None:
         return
-    from backend.core.crypto import decrypt
-    from backend.main import auth
-
     result = "applied_unverified"
-    try:
-        key = auth.get_encryption_key()
-        user = decrypt(server["username_enc"], key)
-        pwd = decrypt(server["password_enc"], key)
-        readings = await ctx.ipmi.get_sensor_readings(server["host"], user, pwd)
-        now_rpm = _mean_fan_rpm(readings)
-        baseline = pending.get("baseline_rpm")
-        prev_target = pending.get("prev_target", pending["target"])
-        # C12: skip the directional 'confirmed' when the target is UNCHANGED — no thermal
-        # change occurred, so direction is undefined and an RPM move (either way) must not be
-        # claimed as a directional confirmation. Leaves 'applied_unverified'.
-        if now_rpm is not None and baseline is not None and pending["target"] != prev_target:
-            delta = now_rpm - baseline
-            dead_band = max(_READBACK_DEADBAND_RPM, baseline * _READBACK_DEADBAND_FRAC)
-            commanded_up = pending["target"] > prev_target
-            if abs(delta) >= dead_band and (
-                (commanded_up and delta > 0) or (not commanded_up and delta < 0)
-            ):
-                result = "confirmed"
-    except Exception:
-        # Read-back is best-effort; a read error is inconclusive, NOT a trip.
-        logger.debug("FanPilot read-back inconclusive for server %s", server_id, exc_info=True)
+    now_rpm = _last_fan_rpm(ctx, server_id, after=pending["at"])
+    baseline = pending["baseline_rpm"]
+    # C12: skip the directional 'confirmed' when the target is UNCHANGED — no thermal
+    # change occurred, so direction is undefined and an RPM move (either way) must not be
+    # claimed as a directional confirmation. Leaves 'applied_unverified'.
+    if None not in (now_rpm, baseline) and pending["target"] != pending["prev_target"]:
+        delta = now_rpm - baseline
+        dead_band = max(_READBACK_DEADBAND_RPM, baseline * _READBACK_DEADBAND_FRAC)
+        commanded_up = pending["target"] > pending["prev_target"]
+        if abs(delta) >= dead_band and commanded_up == (delta > 0):
+            result = "confirmed"
     await _record_command_log(ctx, server_id, "fanpilot", result)
 
 
@@ -881,7 +855,7 @@ async def _apply_fan_write(
     ``speeds`` ({fan control: percent}) gives each control its own speed; target_speed is then
     the highest of them, and there is no read-back: the mean RPM of fans that go separate ways
     says nothing. ``everything_first`` sends target_speed to all the fans before that, for those
-    no single command moves. The others jump up for a few seconds, so only where there are any.
+    no single command moves. The others can jump up for a moment, so only where there are any.
     """
     from backend.core.crypto import decrypt
     from backend.main import auth
@@ -893,44 +867,29 @@ async def _apply_fan_write(
     user = decrypt(server["username_enc"], key)
     pwd = decrypt(server["password_enc"], key)
 
-    # Capture a baseline mean fan RPM BEFORE the write so the next-tick read-back can
-    # check directional movement. Best-effort — a read error just means no baseline.
-    baseline_rpm: float | None = None
-    if speeds is None:
-        try:
-            baseline_rpm = _mean_fan_rpm(
-                await ctx.ipmi.get_sensor_readings(host, user, pwd)
-            )
-        except Exception:
-            baseline_rpm = None
+    # Baseline mean fan RPM from BEFORE the write, so the next-tick read-back can check
+    # directional movement.
+    baseline_rpm = _last_fan_rpm(ctx, server_id) if speeds is None else None
 
-    async def write_speed():
-        # Groups that want the same speed need one command, not one for each fan.
-        together = speeds is None or set(speeds.values()) == {target_speed}
-        if together or (everything_first and _sent_to_all.get(server_id) != target_speed):
-            res = await set_every_fan(ctx, server_id, (host, user, pwd), target_speed, vendor)
-            _sent_to_all[server_id] = target_speed if res.ok else None
-            if together or not res.ok:
-                return res
-        for control, speed in speeds.items():
-            _let_clicks_first(server_id)
-            res = await ctx.ipmi.set_fan_speeds(host, user, pwd, {control: speed}, vendor=vendor)
-            if not res.ok:
-                break  # the caller decides for the whole server: not one more timeout per fan
-        return res
+    # Groups that want the same speed need one command, not one for each fan.
+    together = speeds is None or set(speeds.values()) == {target_speed}
 
     for attempt in range(_WRITE_RETRY_ATTEMPTS + 1):
         if attempt:
             await asyncio.sleep(_RETRY_SECONDS * attempt)
         async with _while_driving(ctx, server):
-            # C2: every attempt sends BOTH writes; a transient mode failure must not be masked by
-            # a successful speed write (the BMC could otherwise stay in auto while the speed
-            # write reports ok).
-            mode_res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=True, vendor=vendor)
-            res = await write_speed()
-            # A rejected mode set is as fatal as a rejected speed set.
-            if mode_res is not None and not mode_res.ok:
-                res = mode_res
+            # C2: every attempt sends the manual mode AND the speeds; a transient mode failure must
+            # not be masked by a successful speed write (the BMC could otherwise stay in auto while
+            # the speed write reports ok).
+            to_all = together or (
+                everything_first and _sent_to_all.get(server_id) != target_speed
+            )
+            res = await drive_fans(
+                ctx, server_id, (host, user, pwd), vendor,
+                every=target_speed if to_all else None, each=None if together else speeds,
+            )
+            if to_all:
+                _sent_to_all[server_id] = target_speed if res.ok else None
             if res.ok:
                 break
             if res.kind == "transient" and attempt < _WRITE_RETRY_ATTEMPTS:
@@ -965,6 +924,7 @@ async def _apply_fan_write(
         "target": target_speed,
         "prev_target": prev_commanded,
         "baseline_rpm": baseline_rpm,
+        "at": datetime.now(timezone.utc),
     }
     # Record this as the last-commanded speed so the NEXT command's read-back has a real
     # directional baseline (set AFTER arming so prev_target above is the prior command).
@@ -1219,7 +1179,7 @@ async def _groups_tick(ctx, server, stale_threshold: float, auto_recover_enabled
             ctx, server_id, "groups | " + ", ".join(f"{g['name']} {g['speed_pct']}%" for g in state),
             "success",
         )
-        wake_sensor_loop()  # the pages show the new RPM without waiting for the next poll
+        read_after_change(server_id)
     await announce_state(ctx, server_id)
 
 
@@ -1335,12 +1295,10 @@ async def _give_fans_back(ctx, server) -> bool:
         )
         same = now and (now["host"], now["vendor"]) == (server["host"], server["vendor"])
         if result.ok and same and now["fan_desired_mode"] == "manual":
-            result = await ctx.ipmi.set_fan_mode(*login, manual=True, vendor=vendor)
-            if result.ok:
-                speed = now["fan_desired_speed"]
-                result = await set_every_fan(
-                    ctx, server_id, login, 100 if speed is None else int(speed), vendor
-                )
+            speed = now["fan_desired_speed"]
+            result = await drive_fans(
+                ctx, server_id, login, vendor, 100 if speed is None else int(speed)
+            )
         if result.ok:
             if now:
                 await mark_probing(ctx.db, server_id, False)
@@ -1397,16 +1355,8 @@ async def _resume_server(ctx, row, gap: float, threshold: int) -> None:
                     vendor = row["vendor"] or "dell"
                     # 05-01 structured-write path; honor .ok (a rejected resume must not
                     # be claimed as success).
-                    mode_r = await ctx.ipmi.set_fan_mode(
-                        host, user, pwd, manual=True, vendor=vendor
-                    )
-                    speed_r = await set_every_fan(
-                        ctx, server_id, (host, user, pwd), speed, vendor
-                    )
-                    resume_ok = (mode_r is None or mode_r.ok) and (
-                        speed_r is None or speed_r.ok
-                    )
-                    if resume_ok:
+                    result = await drive_fans(ctx, server_id, (host, user, pwd), vendor, speed)
+                    if result.ok:
                         set_last_state(server_id, "manual", speed)
                         await announce_state(ctx, server_id)
                         logger.info(
@@ -1418,14 +1368,10 @@ async def _resume_server(ctx, row, gap: float, threshold: int) -> None:
                         # failsafe) + critical alert, mirroring the runtime _apply_fan_write
                         # rejection path. Log-only would leave an unknown fan state (the
                         # GPU-cook condition on the resume path).
-                        failed = (
-                            speed_r if (speed_r is not None and not speed_r.ok) else mode_r
-                        )
                         logger.warning(
                             "FanPilot startup resume: manual re-apply REJECTED -> fail-safe "
                             "server_id=%s detail=%s",
-                            server_id,
-                            failed.detail if failed is not None else "",
+                            server_id, result.detail,
                         )
                         await _recover_to_bmc_auto(
                             ctx, server_id, row["host"], row["username_enc"],
@@ -1436,8 +1382,7 @@ async def _resume_server(ctx, row, gap: float, threshold: int) -> None:
                         if ctx.ws is not None:
                             await ctx.ws.broadcast_alert(
                                 server_id, "critical", "FanPilot",
-                                f"Startup resume rejected "
-                                f"({failed.detail if failed is not None else ''})",
+                                f"Startup resume rejected ({result.detail})",
                                 speed, code="resume_rejected",
                             )
                 elif desired_mode in ("fanpilot", "groups") or row["fanpilot_enabled"]:
@@ -1642,7 +1587,7 @@ async def _tick(ctx, server, stale_threshold: float, auto_recover_enabled: bool)
     # Observational only — never trips recovery (D-P03-02).
     await _readback_confirm(ctx, server)
     async with _while_driving(ctx, server):
-        pass  # that took seconds: a tick that was overtaken meanwhile has nothing more to say
+        pass  # a tick overtaken by a choice, maybe one being written now, has nothing more to say
 
     if server.get("fan_desired_mode") == "groups":
         await _groups_tick(ctx, server, stale_threshold, auto_recover_enabled)
@@ -1662,7 +1607,7 @@ async def _tick(ctx, server, stale_threshold: float, auto_recover_enabled: bool)
     # Cache for /status — UI reads mode + current_speed_pct from here. Before anything that lets
     # another task run: a mode chosen meanwhile must stay the last one written.
     if get_last_state(server_id)["speed_pct"] != target_speed:
-        wake_sensor_loop()
+        read_after_change(server_id)
     set_last_state(server_id, "fanpilot", target_speed)
     await ctx.ws.broadcast_fanpilot_status(
         server_id=server_id,

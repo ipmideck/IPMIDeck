@@ -12,7 +12,7 @@ import asyncio
 import json
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -25,7 +25,7 @@ import backend.main as main_mod
 from backend.api.server_routes import router as server_router
 from backend.core.database import Database
 from backend.core.i18n import t
-from backend.core.ipmi_service import FanWriteResult, is_fan_capable
+from backend.core.ipmi_service import FanWriteResult, IPMIService, is_fan_capable
 from backend.modules import ModuleContext, get_ctx, set_ctx
 from backend.modules.fanpilot import groups as fan_groups
 from backend.modules.fanpilot import tasks as fp_tasks
@@ -101,6 +101,9 @@ class _BMCs:
         self.writes.setdefault(host, []).append(what)
         return OK
 
+    set_fans = IPMIService.set_fans  # one command after the other
+    hurry = IPMIService.hurry
+
     async def set_fan_mode(self, host, _u, _p, manual, vendor="dell"):
         return await self._write(host, "mode", "manual" if manual else "auto", vendor)
 
@@ -136,6 +139,9 @@ class _WS:
 
     def clear_server(self, server_id) -> None:
         pass
+
+    def last_known(self, server_id):
+        return {"sensors": {}, "read_at": None, "power": None}
 
 
 class _Config:
@@ -231,6 +237,14 @@ async def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(fp_tasks, "SETTLE_SECONDS", 0)
     monkeypatch.setattr(fp_tasks, "_RELEASE_SECONDS", 5.0)
     monkeypatch.setattr(fp_tasks, "_RETRY_SECONDS", 0.01, raising=False)
+    monkeypatch.setattr(fp_tasks, "_loop_started", None)
+    begin = fp_tasks._readback_confirm
+
+    async def begin_when_told(ctx, server):
+        await bmc._call(server["host"], "start")
+        await begin(ctx, server)
+
+    monkeypatch.setattr(fp_tasks, "_readback_confirm", begin_when_told)
     app = FastAPI()
     app.add_exception_handler(RequestValidationError, main_mod._refuse_wrong_shape)
     app.include_router(fan_router, prefix=API)
@@ -279,7 +293,8 @@ def _tick(server_id=A):
 
 
 async def _tick_stopped_at(rig, call, server_id=A):
-    """A tick that is waiting for the BMC: "read" is before the write, "speed" is in the middle."""
+    """A tick stopped half way: at "start" it has only read the server from the database, at
+    "speed" it is in the middle of the write."""
     rig.bmc.silence(HOSTS[server_id], call)
     tick = _tick(server_id)
     await _until(lambda: (HOSTS[server_id], call) in rig.bmc.waiting)
@@ -316,7 +331,7 @@ BY_HAND = [({"mode": "auto"}, ["auto"]), ({"mode": "manual", "speed": 35}, ["man
 @pytest.mark.parametrize("body,writes", BY_HAND)
 async def test_a_tick_that_has_not_written_yet_gives_up(rig, driven, body, writes):
     await rig.server(mode=driven)
-    tick = await _tick_stopped_at(rig, "read")
+    tick = await _tick_stopped_at(rig, "start")
     assert (await rig.mode(**body))["success"]
     rig.bmc.answer()
     await tick
@@ -366,20 +381,6 @@ async def _two_groups(rig, disks=25) -> list[dict]:
     return groups
 
 
-@pytest.mark.parametrize("body,writes", BY_HAND)
-async def test_a_choice_does_not_wait_until_every_fan_has_its_speed(rig, body, writes):
-    """One command takes most of a second: a click waits for the one being sent, not for all."""
-    await rig.server(mode="groups")
-    await _two_groups(rig)
-    tick = await _tick_stopped_at(rig, "speeds")
-    choice = asyncio.create_task(rig.mode(**body))
-    await _in_line(1)
-    rig.bmc.answer()
-    assert (await choice)["success"]
-    await tick
-    assert rig.writes() == ["manual", {0: 60}, *writes]
-
-
 async def test_new_groups_take_the_place_of_those_being_written(rig):
     await rig.server(mode="groups")
     groups = await _two_groups(rig)
@@ -391,8 +392,8 @@ async def test_new_groups_take_the_place_of_those_being_written(rig):
         await _in_line(1)
         rig.bmc.answer()
         assert (await choice)["success"]
-        await _until(lambda: {2: 40} in rig.writes())
-    assert {2: 25} not in rig.writes() and 60 not in rig.writes()
+        await _until(lambda: {0: 60, 1: 60, 2: 40} in rig.writes())
+    assert rig.writes()[-1] == {0: 60, 1: 60, 2: 40}
     assert fp_tasks.get_last_state(A)["groups"][1] == {"name": "Disks", "speed_pct": 40}
 
 
@@ -407,7 +408,7 @@ async def test_a_refused_choice_does_not_leave_the_fans_half_way(rig):
         await _in_line(1)
         rig.bmc.answer()
         assert not (await choice)["success"]
-        await _until(lambda: {2: 25} in rig.writes())
+        await _until(lambda: {0: 60, 1: 60, 2: 25} in rig.writes())
     assert rig.bmc.speed[HOSTS[A]] == {0: 60, 1: 60, 2: 25}
 
 
@@ -427,7 +428,7 @@ async def test_a_tick_that_read_the_old_groups_does_not_use_them(rig, monkeypatc
     await _tick()
     assert rig.writes() == []
     await _tick()
-    assert rig.writes() == ["manual", {0: 60}, {1: 60}, {2: 40}]
+    assert rig.writes() == ["manual", {0: 60, 1: 60, 2: 40}]
 
 
 @pytest.mark.parametrize("driven", ["fanpilot", "groups"])
@@ -469,8 +470,7 @@ async def test_the_fail_safe_of_the_old_profile_does_not_stop_the_new_one(rig):
     """The user answers a sensor that is gone by choosing a profile that follows another."""
     await rig.server()
     await rig.reading(60, age=900)
-    fp_tasks._pending_readback[A] = {"target": 1, "baseline_rpm": None}
-    tick = await _tick_stopped_at(rig, "read")
+    tick = await _tick_stopped_at(rig, "start")
     other = await rig.profile()
     assert (await rig.mode(mode="fanpilot", profile_id=other))["success"]
     rig.bmc.answer()
@@ -487,8 +487,7 @@ async def test_a_tick_that_was_overtaken_says_nothing_about_the_heat(rig, monkey
     await rig.server()
     await rig.reading(90)
     await rig.db.execute("UPDATE fan_profiles SET curve_points = '[]'")
-    fp_tasks._pending_readback[A] = {"target": 1, "baseline_rpm": None}
-    tick = await _tick_stopped_at(rig, "read")
+    tick = await _tick_stopped_at(rig, "start")
     assert (await rig.mode(mode="auto"))["success"]
     rig.bmc.answer()
     await tick
@@ -593,7 +592,7 @@ async def test_a_recognition_that_does_not_end_does_not_keep_the_others_waiting(
 
 async def test_the_loop_leaves_a_server_being_recognised_alone(rig):
     await rig.server()
-    before = await _tick_stopped_at(rig, "read")  # a tick that began before the recognition
+    before = await _tick_stopped_at(rig, "start")  # a tick that began before the recognition
     row = await rig.row()
     fp_tasks.start_detection(row)
     rig.bmc.answer()
@@ -971,8 +970,10 @@ async def test_nothing_is_left_of_a_server_removed_during_a_tick(rig, driven, re
     await rig.server(mode=driven)
     await _tick()
     if readback:
-        fp_tasks._pending_readback[A] = {"target": 1, "baseline_rpm": None}
-    tick = await _tick_stopped_at(rig, "read")
+        fp_tasks._pending_readback[A] = {
+            "target": 1, "prev_target": 1, "baseline_rpm": None, "at": datetime.now(timezone.utc),
+        }
+    tick = await _tick_stopped_at(rig, "start")
     # Only the last write knows the BMC is still there: the tick goes on after the removal.
     assert (await _leave(rig, "removed"))["success"]
     rig.bmc.answer()

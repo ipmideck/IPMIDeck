@@ -16,7 +16,7 @@ import pytest
 import backend.core.crypto as crypto_mod
 import backend.main as main_mod
 from backend.core.database import Database
-from backend.core.ipmi_service import FanWriteResult, LocalIPMIService, build_fan_argv
+from backend.core.ipmi_service import build_fan_argv, FanWriteResult, IPMIService, LocalIPMIService
 from backend.modules import ModuleContext, get_ctx, set_ctx
 from backend.modules.fanpilot import groups as fan_groups
 from backend.modules.fanpilot import tasks as fp_tasks
@@ -48,6 +48,9 @@ class _BMC:
             {"name": f, "type": "fan", "value": pct * 120.0} for f, pct in self.speed.items()
         ]
         return [*fans, {"name": "CPU 1", "type": "temperature", "value": self.temp}]
+
+    set_fans = IPMIService.set_fans  # one command after the other
+    hurry = IPMIService.hurry
 
     async def set_fan_mode(self, _h, _u, _p, manual, vendor="dell"):
         if self.answer.ok:
@@ -270,6 +273,9 @@ class _WS:
     async def broadcast_fanpilot_status(self, **msg):
         self.status.append(msg)
 
+    def last_known(self, server_id):
+        return {"sensors": {}, "read_at": None, "power": None}
+
 
 class _Config:
     demo = True  # one second per step
@@ -367,8 +373,8 @@ async def test_each_group_gets_its_own_speed(rig):
                {"name": "Disks", "controls": [2], "speed": 25})
     await _tick(db)
     assert bmc.manual and bmc.speed == {"Fan1": 60, "Fan2": 60, "Fan3": 25}
-    # One command per fan, and none for all of them: the slow ones would jump up and come back.
-    assert bmc.writes == ["manual", {0: 60}, {1: 60}, {2: 25}]
+    # No command for all of them: the slow ones would jump up and come back.
+    assert bmc.writes == ["manual", {0: 60, 1: 60, 2: 25}]
     assert ws.status[-1]["mode"] == "groups" and ws.status[-1]["hot"] is False
     assert ws.status[-1]["groups"] == [
         {"name": "CPU", "speed_pct": 60}, {"name": "Disks", "speed_pct": 25}
@@ -470,7 +476,7 @@ async def test_a_fan_no_single_command_moves_follows_the_fastest_group(rig):
     assert bmc.speed == {"Fan1": 60, "Fan2": 60, "Fan3": 25, "Fan9": 60}
     bmc.writes.clear()
     await _tick(db)
-    assert bmc.writes == ["manual", {0: 60}, {1: 60}, {2: 25}]  # it has that speed already
+    assert bmc.writes == ["manual", {0: 60, 1: 60, 2: 25}]  # it has that speed already
 
 
 async def test_a_fan_no_single_command_moves_can_be_seen_late(rig):
@@ -618,12 +624,12 @@ async def test_a_new_safety_threshold_counts_at_the_next_tick(rig):
 async def test_the_sensors_are_read_again_only_after_a_new_speed(rig, monkeypatch):
     db, _bmc, _ws = rig
     wakes = []
-    monkeypatch.setattr(fp_tasks, "wake_sensor_loop", lambda: wakes.append(1))
+    monkeypatch.setattr(fp_tasks, "read_after_change", wakes.append)
     await _reading(db, "CPU 1", 45)
     await _use(db, {"name": "All", "controls": [0, 1, 2], "speed": 40})
     await _tick(db)
     await _tick(db)
-    assert len(wakes) == 1
+    assert wakes == [SERVER]
 
 
 async def test_a_deleted_profile_means_full_speed_and_says_so_once(rig):

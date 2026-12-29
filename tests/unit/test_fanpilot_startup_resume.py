@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 
 import backend.core.crypto as crypto_mod
 import backend.main as main_mod
-from backend.core.ipmi_service import FanWriteResult
+from backend.core.ipmi_service import FanWriteResult, IPMIService
 from backend.modules import ModuleContext, get_ctx, set_ctx
 from backend.modules.fanpilot import tasks as fp_tasks
 
@@ -46,6 +46,9 @@ class _FakeIPMI:
         self.speed_calls: list[dict] = []
         self._mode_result = mode_result or FanWriteResult(True, "ok", None, "")
         self._speed_result = speed_result or FanWriteResult(True, "ok", None, "")
+
+    set_fans = IPMIService.set_fans  # one command after the other
+    hurry = IPMIService.hurry
 
     async def set_fan_mode(self, host, user, password, manual, vendor="dell"):
         self.mode_calls.append({"manual": manual, "vendor": vendor})

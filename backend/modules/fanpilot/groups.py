@@ -34,22 +34,19 @@ class DetectionStopped(Exception):
         self.code = code
 
 
-async def set_every_fan(ctx, server_id: str, login: tuple[str, str, str], speed: int, vendor: str):
-    """Give all the fans of a server the same speed, and return the outcome.
+async def drive_fans(ctx, server_id: str, login: tuple[str, str, str], vendor: str,
+                     every: int | None, each: dict[int, int] | None = None):
+    """Take the fans of a server from its BMC and give them their speed. Returns the outcome.
 
-    A zone the recognition has not found is not written to: it stays at full speed.
+    ``every`` is for all of them, ``each`` ({fan control: percent}) for single ones after that. A
+    zone the recognition has not found is not written to: it stays at full speed.
     """
-    result = await ctx.ipmi.set_fan_speed(*login, speed, vendor=vendor)
     left_out = _LEFT_OUT.get(vendor.lower())
-    if not left_out or (result is not None and not result.ok):
-        return result
-    layout = await load_layout(ctx.db, server_id, login[0], vendor)
-    speeds = {c["id"]: speed for c in layout["controls"] if c["id"] in left_out}
-    if speeds:
-        others = await ctx.ipmi.set_fan_speeds(*login, speeds, vendor=vendor)
-        if not others.ok:
-            return others
-    return result
+    if every is not None and left_out:
+        layout = await load_layout(ctx.db, server_id, login[0], vendor)
+        found = {c["id"]: every for c in layout["controls"] if c["id"] in left_out}
+        each = {**found, **(each or {})}
+    return await ctx.ipmi.set_fans(*login, every, each, vendor=vendor)
 
 
 async def detect_controls(ipmi, login: tuple[str, str, str], vendor: str, progress: dict,

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import os
 import re
+import signal
 import tempfile
 import time
 from abc import ABC, abstractmethod
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 
 from backend.core.ipmitool import (
@@ -56,6 +58,15 @@ READ_RETRY_SECONDS = 0.05
 # two in a row, for example manual control and then the speed, and a read between them would keep
 # the second one waiting for as long as the read lasts.
 AFTER_COMMAND_SECONDS = 0.1
+# How long they stay out of the way once somebody is known to be about to send one.
+HURRY_SECONDS = 2.0
+# A read that takes long is stopped to let such a command through, and made again afterwards. Not
+# more often than this in a minute: a BMC has few sessions, often five, and one that is cut off
+# can stay taken for that long.
+MAX_STOPPED_READS = 2
+STOPPED_READS_SECONDS = 60.0
+# What each further command of a series adds to the time the first one is given.
+NEXT_COMMAND_SECONDS = 0.5
 # How long a saved list of sensors is used before the BMC is asked for it again.
 SENSOR_LIST_SECONDS = 15 * 60
 
@@ -321,6 +332,34 @@ class IPMIService(ABC):
     async def stop(self) -> None:
         """End what runs in the background, so that nothing keeps a BMC busy at shutdown."""
 
+    def hurry(self, host: str) -> None:
+        """Say that a command somebody is waiting for is about to be sent to this BMC.
+
+        No-op by default; an implementation whose reads take long has them give way.
+        """
+
+    async def set_fans(
+        self, host: str, user: str, password: str, every: int | None,
+        each: dict[int, int] | None = None, vendor: str = "dell",
+    ) -> FanWriteResult:
+        """Take the fans from the BMC and give them their speed.
+
+        ``every`` goes to all of them, then ``each`` ({fan control: percent}) to single ones.
+        The outcome is the worst of all: what refuses the manual mode has not taken a speed.
+        """
+        login = (host, user, password)
+        results = [await self.set_fan_mode(*login, manual=True, vendor=vendor)]
+        if every is not None:
+            results.append(await self.set_fan_speed(*login, every, vendor=vendor))
+        if each and all(r.ok for r in results):
+            results.append(await self.set_fan_speeds(*login, each, vendor=vendor))
+        worst = results[0]
+        for result in results[1:]:
+            worst = _worse_fan_result(worst, result)
+        if worst.ok:
+            return FanWriteResult(True, "ok", None, "; ".join(r.detail for r in results if r.detail))
+        return worst
+
     @abstractmethod
     async def get_sensor_readings(self, host: str, user: str, password: str) -> list[dict]:
         ...
@@ -379,6 +418,33 @@ class _HostLock(asyncio.Semaphore):
         super().__init__(1)
         self._commands_waiting = 0
         self._reads_from = 0.0
+        self._long_read: asyncio.subprocess.Process | None = None
+        self._stopped_reads: list[float] = []  # when, for the last ones
+        self._stopping_read = False
+
+    def hurry(self) -> None:
+        """Keep the reads back for a moment. One going on that takes long is stopped."""
+        self._reads_from = max(self._reads_from, time.monotonic() + HURRY_SECONDS)
+        self._stop_long_read()
+
+    def _stop_long_read(self) -> None:
+        now = time.monotonic()
+        recent = [t for t in self._stopped_reads if now - t < STOPPED_READS_SECONDS]
+        if self._long_read and not self._stopping_read and len(recent) < MAX_STOPPED_READS:
+            self._stopped_reads = [*recent, now]
+            self._stopping_read = True
+            _stop_early(self._long_read)
+
+    def long_read_started(self, proc: asyncio.subprocess.Process) -> None:
+        self._long_read, self._stopping_read = proc, False
+        if time.monotonic() < self._reads_from:  # hurry() was called while it was starting
+            self._stop_long_read()
+
+    def long_read_ended(self) -> bool:
+        """True when it was stopped, and has to be made again."""
+        stopped = self._stopping_read
+        self._long_read, self._stopping_read = None, False
+        return stopped
 
     @asynccontextmanager
     async def turn(self, is_command: bool):
@@ -395,7 +461,7 @@ class _HostLock(asyncio.Semaphore):
                 await asyncio.sleep(READ_RETRY_SECONDS)
                 await self.acquire()
         try:
-            yield
+            yield self
         finally:
             if is_command:
                 self._reads_from = time.monotonic() + AFTER_COMMAND_SECONDS
@@ -403,8 +469,29 @@ class _HostLock(asyncio.Semaphore):
 
 
 def _is_command(args: list[str]) -> bool:
-    """True for what changes the server: fan writes, which are all raw, and power actions."""
-    return args[0] == "raw" or (args[:2] == ["chassis", "power"] and args[2] != "status")
+    """True for what changes the server: fan writes, one or a series, and power actions."""
+    return args[0] in ("raw", "exec") or (args[:2] == ["chassis", "power"] and args[2] != "status")
+
+
+def _is_long_read(args: list[str]) -> bool:
+    """True for what makes the BMC send the whole list of its sensors, or of its parts."""
+    return args[0] in ("sdr", "fru") or args[:2] == ["sel", "elist"]
+
+
+def _kill(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is None:
+        with suppress(ProcessLookupError):  # it can end right in between
+            proc.kill()
+
+
+def _stop_early(proc: asyncio.subprocess.Process) -> None:
+    """End ipmitool half way. On an interrupt it closes its session first; Windows has none."""
+    if os.name == "nt":
+        _kill(proc)
+    elif proc.returncode is None:
+        with suppress(ProcessLookupError):
+            proc.send_signal(signal.SIGINT)
+        asyncio.get_running_loop().call_later(1.0, _kill, proc)
 
 
 @dataclass
@@ -437,8 +524,9 @@ class LocalIPMIService(IPMIService):
         self._sensor_lists: dict[str, _SensorList] = {}
         self._saving: set[asyncio.Task] = set()
         self._stopping = False
-        # Removed when the process ends.
-        self._sensor_list_dir: tempfile.TemporaryDirectory | None = None
+        self._series = itertools.count()
+        # For the files ipmitool writes and reads. Removed when the process ends.
+        self._files: tempfile.TemporaryDirectory | None = None
 
     def _get_host_lock(self, host: str) -> _HostLock:
         """Return a per-host semaphore (max 1 concurrent call per BMC)."""
@@ -476,8 +564,17 @@ class LocalIPMIService(IPMIService):
         if saving:
             await asyncio.wait(saving)
 
+    def _file(self, name: str) -> str:
+        if self._files is None:
+            self._files = tempfile.TemporaryDirectory(prefix="ipmideck-")
+        return os.path.join(self._files.name, name)
+
+    def hurry(self, host: str) -> None:
+        if lock := self._host_locks.get(host):
+            lock.hurry()
+
     async def _exec_capture(
-        self, host: str, user: str, password: str, args: list[str]
+        self, host: str, user: str, password: str, args: list[str], more_seconds: float = 0.0
     ) -> tuple[str, str]:
         # Full spawn/kill-reap/-E body. Returns (stdout, stderr) on rc==0 so callers that need
         # BOTH streams (the fan-write methods, for the C1 exit-0 completion-code scan) get them;
@@ -506,50 +603,68 @@ class LocalIPMIService(IPMIService):
         child_env = os.environ.copy()  # preserve PATH (+ SystemRoot on Windows)
         child_env["IPMITOOL_PASSWORD"] = password  # inject ONLY for this child
         logger.debug("Executing: ipmitool -I lanplus -H %s -U %s ... %s", host, user, " ".join(args))
-        async with self._get_host_lock(host).turn(_is_command(args)):
-            try:
-                proc = await asyncio.create_subprocess_exec(  # pragma: no cover
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    env=child_env,
-                )
-            except FileNotFoundError:
-                # The OS error names neither the program nor the fix ("[WinError 2] The
-                # system cannot find the file specified"), and it would reach the UI and the
-                # log as-is. Say what is missing, once, and raise something callers can tell
-                # apart from a BMC that did not answer.
-                report_missing()
-                raise IpmitoolMissingError() from None
-            report_present()
-            try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=self.timeout)
-            except asyncio.TimeoutError:
-                raise TimeoutError(f"ipmitool timed out after {self.timeout}s")
-            finally:
-                # D-16: ALWAYS terminate + reap — success, timeout, AND CancelledError.
-                # There is NO `except CancelledError`, so cancellation propagates after cleanup.
-                # REVIEWS HIGH-2: guard BOTH kill() and wait() — the child can exit between the
-                # `returncode is None` check and kill(), raising ProcessLookupError from kill().
-                if proc.returncode is None:
-                    try:
-                        proc.kill()
-                        await proc.wait()
-                    except ProcessLookupError:
-                        pass
-            if proc.returncode != 0:
-                # D-18: stderr OR stdout so code 255 (BMC session exhaustion) is legible.
-                msg = stderr.decode().strip() or stdout.decode().strip() or "(no output)"
-                # This string reaches an HTTP response body and a log column, so a BMC
-                # answering with megabytes of noise on a failure would carry all of it
-                # into the database.
-                if len(msg) > MAX_ERROR_MESSAGE_CHARS:
-                    msg = msg[:MAX_ERROR_MESSAGE_CHARS] + " … (truncated)"
-                raise RuntimeError(f"ipmitool error (code {proc.returncode}): {msg}")
-            return (
-                _cap_stream(stdout, host, "stdout"),
-                _cap_stream(stderr, host, "stderr"),
+        timeout = self.timeout + more_seconds
+        while True:
+            async with self._get_host_lock(host).turn(_is_command(args)) as lock:
+                answer = await self._run_ipmitool(cmd, child_env, host, timeout, lock, args)
+            if answer is not None:
+                return answer
+
+    async def _run_ipmitool(
+        self, cmd: list[str], child_env: dict[str, str], host: str, timeout: float,
+        lock: _HostLock, args: list[str],
+    ) -> tuple[str, str] | None:
+        """Run it once. None when it was stopped to let a command through: to be made again."""
+        try:
+            proc = await asyncio.create_subprocess_exec(  # pragma: no cover
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=child_env,
             )
+        except FileNotFoundError:
+            # The OS error names neither the program nor the fix ("[WinError 2] The
+            # system cannot find the file specified"), and it would reach the UI and the
+            # log as-is. Say what is missing, once, and raise something callers can tell
+            # apart from a BMC that did not answer.
+            report_missing()
+            raise IpmitoolMissingError() from None
+        report_present()
+        if long_read := _is_long_read(args):
+            lock.long_read_started(proc)
+        stopped = False
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            raise TimeoutError(f"ipmitool timed out after {timeout:g}s")
+        finally:
+            if long_read:
+                stopped = lock.long_read_ended()
+            # Always terminate and reap: on success, on timeout and when cancelled.
+            # There is NO `except CancelledError`, so cancellation propagates after cleanup.
+            # REVIEWS HIGH-2: guard BOTH kill() and wait() — the child can exit between the
+            # `returncode is None` check and kill(), raising ProcessLookupError from kill().
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except ProcessLookupError:
+                    pass
+        if proc.returncode != 0 and stopped:
+            return None
+        if proc.returncode != 0:
+            # stderr or stdout, so that code 255 (no BMC session left) is legible.
+            msg = stderr.decode().strip() or stdout.decode().strip() or "(no output)"
+            # This string reaches an HTTP response body and a log column, so a BMC
+            # answering with megabytes of noise on a failure would carry all of it
+            # into the database.
+            if len(msg) > MAX_ERROR_MESSAGE_CHARS:
+                msg = msg[:MAX_ERROR_MESSAGE_CHARS] + " … (truncated)"
+            raise RuntimeError(f"ipmitool error (code {proc.returncode}): {msg}")
+        return (
+            _cap_stream(stdout, host, "stdout"),
+            _cap_stream(stderr, host, "stderr"),
+        )
 
     async def _exec(self, host: str, user: str, password: str, args: list[str]) -> str:
         # Thin delegator: preserves the historical contract (returns stdout str, raises on rc!=0)
@@ -607,9 +722,7 @@ class LocalIPMIService(IPMIService):
         """Have ipmitool write the BMC's sensor list to a file. Without it reads stay in full."""
         until = known.until
         try:
-            if self._sensor_list_dir is None:
-                self._sensor_list_dir = tempfile.TemporaryDirectory(prefix="ipmideck-")
-            path = os.path.join(self._sensor_list_dir.name, re.sub(r"[^\w.-]", "_", host))
+            path = self._file(re.sub(r"[^\w.-]", "_", host))
             await self._exec(host, user, password, ["sdr", "dump", path])
         except Exception as e:
             logger.info("Could not save the sensor list of %s: %r", host, e)
@@ -639,11 +752,43 @@ class LocalIPMIService(IPMIService):
         valid = {"on", "off", "soft", "reset", "cycle", "status"}
         if action not in valid:
             raise ValueError(f"Invalid power action: {action}")
+        self.hurry(host)
         output = await self._exec(host, user, password, ["chassis", "power", action])
         return output.strip()
 
-    async def _run_fan_argv(
+    async def _run_series(
         self, host: str, user: str, password: str, argv_list: list[list[str]]
+    ) -> FanWriteResult:
+        """Run several commands in one session. Opening it is most of the time of a command, so
+        this takes about as long as one of them. The outcome is the worst of all."""
+        path = self._file(f"series-{next(self._series)}")
+        try:
+            with open(path, "w", encoding="ascii", newline="\n") as f:
+                f.writelines(" ".join(args) + "\n" for args in argv_list)
+            out, err = await self._exec_capture(
+                host, user, password, ["exec", path], NEXT_COMMAND_SECONDS * (len(argv_list) - 1)
+            )
+        except TimeoutError as e:
+            return classify_ipmi_error(e)
+        except Exception as e:
+            text = str(e)
+        else:
+            # Older versions report only how the last command went, so the text is what counts.
+            text = f"{err}\n{out}"
+            if "unable to" not in text.lower() and not _RSP_RE.search(text):
+                return FanWriteResult(True, "ok", None, "")
+        finally:
+            with suppress(OSError):
+                os.remove(path)
+        worst = None
+        for line in text.splitlines():
+            if refused := _scan_write_response(line):
+                worst = _worse_fan_result(worst, refused)
+        return worst or classify_ipmi_error(RuntimeError(text.strip()))
+
+    async def _run_fan_argv(
+        self, host: str, user: str, password: str, argv_list: list[list[str]],
+        attempts: int = _ARGV_RETRY_ATTEMPTS,
     ) -> FanWriteResult:
         """Issue each argv in `argv_list` through the UNCHANGED Phase-5 per-command pipeline,
         fold worst-of, and retry the WHOLE list on a transient (bounded — Pitfall 1/2).
@@ -668,19 +813,17 @@ class LocalIPMIService(IPMIService):
                     if res is None:
                         res = FanWriteResult(True, "ok", None, "")
                 worst = _worse_fan_result(worst, res)
+                if res.kind == "transient" and res.ccode is None and len(argv_list) > 2:
+                    break  # no answer at all: a long series must not cost one timeout each
             return worst or FanWriteResult(True, "ok", None, "")
 
         result = await _run_once()
         # C2: a transient on any write retries the WHOLE list (both zones/banks), bounded.
-        attempts = 1
-        while (
-            not result.ok
-            and result.kind == "transient"
-            and attempts < _ARGV_RETRY_ATTEMPTS
-        ):
-            await asyncio.sleep(0.1 * attempts)
+        attempt = 1
+        while not result.ok and result.kind == "transient" and attempt < attempts:
+            await asyncio.sleep(0.1 * attempt)
             result = await _run_once()
-            attempts += 1
+            attempt += 1
         return result
 
     async def set_fan_mode(
@@ -704,6 +847,26 @@ class LocalIPMIService(IPMIService):
             # IBM manual-mode is a no-op: manual is entered by the speed write's trailing 0x00.
             return FanWriteResult(True, "ok", None, "")
         return await self._run_fan_argv(host, user, password, argv_list)
+
+    async def set_fans(
+        self, host: str, user: str, password: str, every: int | None,
+        each: dict[int, int] | None = None, vendor: str = "dell",
+    ) -> FanWriteResult:
+        vendor = (vendor or "dell").lower()
+        if not is_fan_capable(vendor) or (each and not has_fan_controls(vendor)):
+            return await super().set_fans(host, user, password, every, each, vendor)  # says why
+        argv_list = build_fan_argv(vendor, "mode", manual=True)
+        if every is not None:
+            argv_list += build_fan_argv(vendor, "speed", duty=every)
+        for control, duty in (each or {}).items():
+            argv_list += build_fan_argv(vendor, "speed", duty=duty, control=control)
+        result = await self._run_series(host, user, password, argv_list)
+        if result.kind == "transient":
+            # A BMC that was busy, or an ipmitool that cannot do it: now one command at a time.
+            result = await self._run_fan_argv(
+                host, user, password, argv_list, _ARGV_RETRY_ATTEMPTS - 1
+            )
+        return result
 
     async def set_fan_speed(
         self, host: str, user: str, password: str, speed_pct: int, vendor: str = "dell"

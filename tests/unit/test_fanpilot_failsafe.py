@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import backend.core.crypto as crypto_mod
 import backend.main as main_mod
-from backend.core.ipmi_service import FanWriteResult
+from backend.core.ipmi_service import FanWriteResult, IPMIService
 from backend.modules import ModuleContext, get_ctx, set_ctx
 from backend.modules.fanpilot import tasks as fp_tasks
 
@@ -31,18 +31,21 @@ class _FakeIPMI:
 
     Optional mode_result/speed_result let a test seed a rejected FanWriteResult so the
     recovery primitive's own-write rejection guard (failsafe_rejected) can be exercised;
-    by default both return None (the legacy shape — recovery treats None as ok).
+    by default both are accepted.
     """
 
     def __init__(
         self,
-        mode_result: FanWriteResult | None = None,
-        speed_result: FanWriteResult | None = None,
+        mode_result: FanWriteResult = FanWriteResult(True, "ok", None, ""),
+        speed_result: FanWriteResult = FanWriteResult(True, "ok", None, ""),
     ) -> None:
         self.mode_calls: list[dict] = []
         self.speed_calls: list[dict] = []
         self._mode_result = mode_result
         self._speed_result = speed_result
+
+    set_fans = IPMIService.set_fans  # one command after the other
+    hurry = IPMIService.hurry
 
     async def set_fan_mode(self, host, user, password, manual, vendor="dell"):
         self.mode_calls.append({"manual": manual, "vendor": vendor})
@@ -312,6 +315,9 @@ class _LoopWS:
              "source_temp": source_temp}
         )
 
+    def last_known(self, server_id):
+        return {"sensors": {}, "read_at": None, "power": None}
+
 
 class _LoopIPMI:
     """Fan writes always return ok — the REAL capability gate lives in ipmi_service, not this
@@ -321,6 +327,9 @@ class _LoopIPMI:
     def __init__(self) -> None:
         self.mode_calls: list[dict] = []
         self.speed_calls: list[dict] = []
+
+    set_fans = IPMIService.set_fans  # one command after the other
+    hurry = IPMIService.hurry
 
     async def set_fan_mode(self, host, user, password, manual, vendor="dell"):
         self.mode_calls.append({"manual": manual, "vendor": vendor})

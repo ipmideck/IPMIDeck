@@ -8,6 +8,7 @@ import logging
 from backend.core.crypto import decrypt
 from backend.core.ipmitool import IpmitoolMissingError
 from backend.core.notifications import notifier
+from backend.core.polling import still_at
 from backend.modules import get_ctx
 from backend.modules.sel import cache
 
@@ -136,6 +137,8 @@ async def _poll_one_server(server: dict) -> None:
             logger.warning("sel poll failed server_id=%s: %s", sid, repr(e))
         return
 
+    if not await still_at(ctx, server):
+        return
     await _announce_new_events(ctx, sid, entries)
     try:
         await cache.store_events(ctx.db, sid, entries)
