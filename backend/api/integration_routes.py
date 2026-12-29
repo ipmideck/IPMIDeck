@@ -92,11 +92,21 @@ async def switch_integrations(body: Switch):
     return await _state()
 
 
+async def _need_login() -> None:
+    """Without the login any page the browser opens could get here, by giving its own name the
+    address of IPMIDeck, and leave with a key that goes on working."""
+    from backend.main import auth
+
+    if not await auth.is_auth_enabled():
+        raise HTTPException(409, "Turn on the login first: without it anybody could make a key")
+
+
 @router.post("/keys")
 async def create_key(body: KeyBody):
     """Make a key. This is the only answer that ever holds its secret."""
     from backend.main import db
 
+    await _need_login()
     key_id, secret = await keys.create_key(db, body.name, body.allow, body.servers)
     return {**await _state(), "id": key_id, "secret": secret}
 
@@ -105,6 +115,13 @@ async def create_key(body: KeyBody):
 async def update_key(key_id: str, body: KeyBody):
     from backend.main import db
 
+    before = next((k for k in await keys.list_keys(db) if k["id"] == key_id), None)
+    if before and (
+        not set(body.allow) <= set(before["allow"])
+        or before["servers"] is not None
+        and (body.servers is None or not set(body.servers) <= set(before["servers"]))
+    ):
+        await _need_login()
     if not await keys.update_key(db, key_id, body.name, body.allow, body.servers):
         raise HTTPException(status_code=404, detail="Not found")
     return await _state()

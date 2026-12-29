@@ -49,7 +49,7 @@ def _need_module(module_id: str) -> None:
 
 async def _rows(key: Key) -> list[dict]:
     rows = await get_ctx().db.fetchall(
-        "SELECT id, name, vendor, is_online FROM servers ORDER BY created_at"
+        "SELECT id, name, host, vendor, is_online FROM servers ORDER BY created_at"
     )
     return [row for row in rows if key.sees(row["id"])]
 
@@ -163,6 +163,17 @@ async def get_history(key: Key, server: str, sensor: str, range: str = "24h") ->
     }
 
 
+async def _find_to_command(key: Key, server: str, action: str) -> dict:
+    """As ``_find``, for a command, which is logged even when it stops here. The name as it was
+    asked for goes in the log, whether there is such a server or the key may not see it."""
+    try:
+        return await _find(key, server)
+    except Refused as e:
+        outcome = "denied" if e.status == 404 else "failed"
+        await log_action(get_ctx().db, key, server.strip()[:64], action, outcome)
+        raise
+
+
 async def _act(key: Key, row: dict, action: str, permission: str, command) -> dict:
     """Run a command if the key may, and log it either way."""
     outcome = "failed"
@@ -172,7 +183,11 @@ async def _act(key: Key, row: dict, action: str, permission: str, command) -> di
             raise Refused(403, f"The key {key.name} may not {_NEEDS[permission]}")
         answer = await command()
         if not answer.get("success"):
-            raise Refused(502, answer.get("error") or "The server refused the command")
+            error = answer.get("error")
+            # ipmitool can name the address of the BMC, which a key never gets to know.
+            if not error or row["host"].casefold() in error.casefold():
+                error = f"The controller of {row['name']} did not carry out the command"
+            raise Refused(502, error)
         outcome = "done"
     finally:
         await log_action(get_ctx().db, key, row["name"], action, outcome)
@@ -183,7 +198,7 @@ async def set_power(key: Key, server: str, action: str) -> dict:
     from backend.modules.power.routes import PowerAction, power_command
 
     _need_module("power")
-    row = await _find(key, server)
+    row = await _find_to_command(key, server, action)
     permission, command = POWER_ACTIONS[action]
     return await _act(
         key, row, action, permission,
@@ -215,8 +230,9 @@ async def set_fans(key: Key, server: str, profile: str) -> dict:
     from backend.modules.fanpilot.routes import FanMode, set_fanpilot_mode
 
     _need_module("fanpilot")
-    row = await _find(key, server)
     wanted = profile.strip()
+    action = f"fans {wanted}"
+    row = await _find_to_command(key, server, action)
 
     async def command() -> dict:
         if not is_fan_capable(row["vendor"] or "dell"):
@@ -228,16 +244,21 @@ async def set_fans(key: Key, server: str, profile: str) -> dict:
         if found is None:
             names = ", ".join(p["name"] for p in profiles)
             raise Refused(404, f"No profile called {wanted}. There are: {names}")
-        # Without its sensor a profile stops after a while and the fans go to their safe speed.
+        # Without its readings a profile stops after a while and the fans go to their safe speed.
+        if not row["is_online"]:
+            raise Refused(409, f"{row['name']} does not answer now, so no profile can follow it")
         sensors = get_ctx().ws.last_known(row["id"]).get("sensors", {})
-        missing = [s for s in found["source_sensors"] if s not in sensors]
+        missing = [
+            s for s in found["source_sensors"] if sensors.get(s, {}).get("value") is None
+        ]
         if missing:
             raise Refused(
                 409, f"{found['name']} follows {', '.join(missing)}, which {row['name']} does not "
-                "report now. Choose its sensors on the FanPilot page first",
+                "report now. Turn the server on if it is off, or choose other sensors on the "
+                "FanPilot page first",
             )
         return await set_fanpilot_mode(
             row["id"], FanMode(mode="fanpilot", profile_id=found["id"]), LANG
         )
 
-    return await _act(key, row, f"fans {wanted}", "fans", command)
+    return await _act(key, row, action, "fans", command)

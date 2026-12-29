@@ -17,7 +17,7 @@ PERMISSIONS = ("power_on", "power_off", "fans")
 
 _PREFIX = "ipmideck_"
 _REQUESTS_PER_MINUTE = 240
-_LOG_LINES = 200
+_LOG_LINES = 200  # for each key, of the refused commands and as many of the others
 
 # Requests of each key in the current minute: key id -> [minute, how many].
 _recent: dict[str, list[int]] = {}
@@ -140,11 +140,22 @@ async def log_action(db, key: Key, server_name: str, action: str, outcome: str) 
         "INSERT INTO api_key_log (key_name, server_name, action, outcome) VALUES (?, ?, ?, ?)",
         (key.name, server_name, action, outcome),
     )
+    # Only among its own: a key that asks for what it may not do, again and again, would push out
+    # what was really done.
     await db.execute(
-        "DELETE FROM api_key_log WHERE id <= (SELECT MAX(id) FROM api_key_log) - ?", (_LOG_LINES,)
+        "DELETE FROM api_key_log WHERE id IN (SELECT id FROM api_key_log WHERE key_name = ? "
+        "AND (outcome = 'denied') = ? ORDER BY id DESC LIMIT -1 OFFSET ?)",
+        (key.name, outcome == "denied", _LOG_LINES),
     )
     await db.commit()
 
 
 async def recent_actions(db, limit: int = 20) -> list[dict]:
-    return await db.fetchall("SELECT * FROM api_key_log ORDER BY id DESC LIMIT ?", (limit,))
+    """The last refused commands and as many of the others, newest first."""
+    return await db.fetchall(
+        "SELECT * FROM api_key_log WHERE id IN "
+        "(SELECT id FROM api_key_log WHERE outcome = 'denied' ORDER BY id DESC LIMIT ?) OR id IN "
+        "(SELECT id FROM api_key_log WHERE outcome != 'denied' ORDER BY id DESC LIMIT ?) "
+        "ORDER BY id DESC",
+        (limit, limit),
+    )

@@ -662,10 +662,10 @@ class _LimitBody:
         if scope["type"] != "http" or scope["path"] == _ANY_SIZE:
             return await self.app(scope, receive, send)
         stated = dict(scope["headers"]).get(b"content-length", b"0")
+        refusal = JSONResponse(status_code=413, content={"detail": "Request too large"})
         if stated.isdigit() and int(stated) > MAX_BODY_BYTES:
-            refusal = JSONResponse(status_code=413, content={"detail": "Request too large"})
             return await refusal(scope, receive, send)
-        arrived = 0
+        arrived, answered = 0, False
 
         async def counted():
             nonlocal arrived
@@ -675,7 +675,19 @@ class _LimitBody:
                 raise HTTPException(status_code=413, detail="Request too large")
             return message
 
-        await self.app(scope, counted, send)
+        async def noted(message):
+            nonlocal answered
+            answered = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted, noted)
+        except Exception:
+            # A route that reads the body by itself lets the refusal through, and the middleware in
+            # between wraps it, so that nothing makes an answer of it.
+            if arrived <= MAX_BODY_BYTES or answered:
+                raise
+            await refusal(scope, receive, send)
 
 
 app.add_middleware(_LimitBody)

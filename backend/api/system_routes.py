@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import stat
 import zipfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -25,6 +26,7 @@ from pydantic import BaseModel
 from backend.core.auth import require_auth
 from backend.core.crypto import _set_secure_permissions
 from backend.core.csv_export import csv_safe, safe_filename_part
+from backend.integrations.keys import ENABLED as INTEGRATIONS_ENABLED
 
 router = APIRouter()
 logger = logging.getLogger("ipmideck.system")
@@ -604,6 +606,24 @@ async def restore(request: Request):
     }
 
 
+def _remove_keys(database: Path) -> None:
+    """Take the keys of other systems out of a backup and turn the integrations off in it: a key
+    deleted since the backup was made would work again."""
+    with closing(sqlite3.connect(database)) as db:
+        try:
+            # The changes go in the file itself: only that is moved, not a log beside it.
+            db.execute("PRAGMA journal_mode = DELETE")
+            db.execute("DELETE FROM app_config WHERE key = ?", (INTEGRATIONS_ENABLED,))
+            # Backups of older versions have no such table.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'api_keys'").fetchone():
+                db.execute("DELETE FROM api_keys")
+            db.commit()
+        except sqlite3.DatabaseError as e:
+            # What is not a database holds no keys. Opening it for use will say so.
+            if e.sqlite_errorcode != sqlite3.SQLITE_NOTADB:
+                raise
+
+
 async def _apply_staging_if_present(config) -> bool:
     """Apply a pending restore by atomic file swap. Called from lifespan() on startup.
 
@@ -627,10 +647,13 @@ async def _apply_staging_if_present(config) -> bool:
     staging = data_dir / "staging"
     if not staging.exists():
         return False
+    # Before anything moves, so that a stop halfway never leaves a database with its keys in use.
+    if (staged := staging / "ipmideck.db").exists():
+        _remove_keys(staged)
     db_name = Path(config.data.db_path).name
     replaced, started = data_dir / "before-restore", staging / "started"
     if not started.exists():  # it does when the app stopped halfway: keep what was put aside then
-        if not (staging / "ipmideck.db").exists():
+        if not staged.exists():
             shutil.rmtree(staging, ignore_errors=True)  # what is left of one already applied
             return False
         shutil.rmtree(replaced, ignore_errors=True)
