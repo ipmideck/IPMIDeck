@@ -191,8 +191,12 @@ class Database:
     async def execute(self, sql: str, params: tuple = ()) -> aiosqlite.Cursor:
         return await self.conn.execute(sql, params)
 
-    async def executemany(self, sql: str, params_list: list[tuple]) -> aiosqlite.Cursor:
-        return await self.conn.executemany(sql, params_list)
+    async def executemany(self, sql: str, params_list: list[tuple]) -> None:
+        # The cursor is closed by the thread of the database. Left to be freed by this one, it
+        # resets the statement while the same save for another server is using it: with Python
+        # 3.11 that save then fails with "bad parameter or other API misuse".
+        async with self.conn.executemany(sql, params_list):
+            pass
 
     async def fetchone(self, sql: str, params: tuple = ()) -> dict | None:
         cursor = await self.conn.execute(sql, params)

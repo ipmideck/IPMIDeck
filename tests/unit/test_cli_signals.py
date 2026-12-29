@@ -148,6 +148,21 @@ def test_a_closed_terminal_stops_the_app_unless_it_was_told_to_stay(ignored):
         signal.signal(signal.SIGHUP, before)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Ctrl+Break is of Windows")
+def test_ctrl_break_stops_the_app_like_ctrl_c():
+    server = _StubServer()
+    before = signal.getsignal(signal.SIGBREAK)
+    try:
+        main._stop_with_the_terminal(
+            main._make_graceful_signal_handler([server]), threading.Event()
+        )
+        assert signal.getsignal(signal.SIGBREAK) != signal.SIG_DFL  # or this test dies here
+        signal.raise_signal(signal.SIGBREAK)
+        assert server.should_exit is True
+    finally:
+        signal.signal(signal.SIGBREAK, before)
+
+
 @posix_only
 def test_the_terminal_shows_what_is_typed_after_the_app_ends(monkeypatch):
     import os

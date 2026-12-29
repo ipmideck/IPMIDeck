@@ -132,12 +132,12 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
   empty for sensors with a space in their name, readings past a BMC's limits looked normal, a
   refused fan command was announced as done, and FanPilot could look active after it had stopped.
 - **A problem on one server stays on that server.** One that does not answer no longer delays the
-  readings of the others. An unusable fan curve, including `NaN` or `Infinity` points, runs that
-  server's fans at 100% and says why, while the other servers keep their curves.
+  others, and two that save at once no longer lose a reading. An unusable fan curve, including
+  `NaN` or `Infinity` points, runs that server's fans at 100% and says why.
 - **FanPilot never overrules you, and lets go of the fans when it should.** A mode chosen while it
   writes, or on a server just added, stays. The BMC gets the fans back when you delete a server,
-  change its address or vendor, or close the window. Safety limits stop at 105 °C. Extra
-  Supermicro zones follow too.
+  change its address or vendor, close the window or press Ctrl+Break. Safety limits stop at
+  105 °C. Extra Supermicro zones follow too.
 - **An upgrade or a failed load no longer breaks an open page.** An open tab gets the new version
   instead of "Failed to fetch dynamically imported module", and a dashboard that did not load can
   no longer be overwritten by the one widget you add to it.

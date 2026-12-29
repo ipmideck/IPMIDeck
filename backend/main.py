@@ -1169,6 +1169,9 @@ def _stop_with_the_terminal(stop, stopped: threading.Event) -> None:
             signal.signal(signal.SIGHUP, stop)
         return
 
+    # Ctrl+Break, and what programs that run the app as a service send to stop it.
+    signal.signal(signal.SIGBREAK, stop)
+
     import ctypes
     from ctypes import wintypes
 
