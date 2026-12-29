@@ -55,6 +55,8 @@ export interface ModelItem {
 export interface Model {
   spec: ModelSpec;
   items: ModelItem[];
+  /** The shapes on the screen, each of one material. */
+  meshes: { mat: string; geo: BufferGeometry }[];
   materials: Record<string, Material>;
   /** The baked light. */
   occlusion: Texture[];

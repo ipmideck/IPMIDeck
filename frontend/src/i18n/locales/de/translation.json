@@ -672,6 +672,12 @@
   "setup": {
     "welcomeTitle": "Willkommen bei IPMIDeck",
     "getStarted": "Loslegen",
+    "picker": {
+      "stop": "Anhalten",
+      "play": "Server durchgehen",
+      "previous": "Vorheriger Server",
+      "next": "Nächster Server"
+    },
     "steps": {
       "welcome": "Willkommen",
       "authSetup": "Authentifizierung",
@@ -680,11 +686,8 @@
     },
     "auth": {
       "title": "Anmeldung erforderlich?",
-      "subtitle": "Wähle, ob IPMIDeck durch Benutzername und Passwort geschützt oder für jeden in deinem Netzwerk offen sein soll. Du kannst dies später in den Einstellungen ändern.",
       "yesTitle": "Ja, Anmeldung verlangen",
-      "yesDescription": "Schütze das Dashboard mit Benutzername und Passwort.",
       "noTitle": "Nein, offener Zugriff",
-      "noDescription": "Jeder in deinem LAN kann IPMIDeck ohne Anmeldung nutzen.",
       "yourCredentials": "Deine Anmeldedaten",
       "usernamePlaceholder": "Benutzername",
       "passwordPlaceholder": "Passwort",
@@ -693,7 +696,6 @@
       "credentialsRequired": "Benutzername und Passwort sind erforderlich.",
       "applyFailed": "Authentifizierungseinstellung konnte nicht angewendet werden.",
       "updateChecksLabel": "IPMIDeck darf nach neuen Versionen suchen",
-      "updateChecksHint": "Einmal täglich; gesendet werden nur Name und Version.",
       "updateChecksSaveFailed": "Deine Auswahl zur Update-Prüfung konnte nicht gespeichert werden. Du kannst sie später unter {{where}} festlegen."
     },
     "server": {

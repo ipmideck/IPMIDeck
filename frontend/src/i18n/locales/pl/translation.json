@@ -674,6 +674,12 @@
   "setup": {
     "welcomeTitle": "Witaj w IPMIDeck",
     "getStarted": "Rozpocznij",
+    "picker": {
+      "stop": "Zatrzymaj",
+      "play": "Przeglądaj serwery",
+      "previous": "Poprzedni serwer",
+      "next": "Następny serwer"
+    },
     "steps": {
       "welcome": "Witaj",
       "authSetup": "Uwierzytelnianie",
@@ -682,11 +688,8 @@
     },
     "auth": {
       "title": "Wymagać logowania?",
-      "subtitle": "Wybierz, czy IPMIDeck jest chroniony nazwą użytkownika i hasłem, czy otwarty dla każdego w Twojej sieci. Możesz to zmienić później w Ustawieniach.",
       "yesTitle": "Tak, wymagaj logowania",
-      "yesDescription": "Chroń panel nazwą użytkownika i hasłem.",
       "noTitle": "Nie, otwarty dostęp",
-      "noDescription": "Każdy w Twojej sieci lokalnej może używać IPMIDeck bez logowania.",
       "yourCredentials": "Twoje dane logowania",
       "usernamePlaceholder": "Nazwa użytkownika",
       "passwordPlaceholder": "Hasło",
@@ -695,7 +698,6 @@
       "credentialsRequired": "Nazwa użytkownika i hasło są wymagane.",
       "applyFailed": "Nie udało się zastosować ustawienia uwierzytelniania.",
       "updateChecksLabel": "Zezwól IPMIDeck na sprawdzanie nowych wersji",
-      "updateChecksHint": "Raz dziennie; wysyłana jest tylko nazwa i wersja.",
       "updateChecksSaveFailed": "Nie udało się zapisać Twojego wyboru dotyczącego sprawdzania aktualizacji. Możesz ustawić go później w {{where}}."
     },
     "server": {

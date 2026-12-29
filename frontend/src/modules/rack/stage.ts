@@ -46,14 +46,14 @@ interface Padding {
   left: number;
 }
 
-interface Pose {
+export interface Pose {
   target: THREE.Vector3;
   azimuth: number;
   elevation: number;
   distance: number;
 }
 
-interface Unit {
+export interface Unit {
   data: StageUnit;
   root: THREE.Group;
   drawing: Drawing;
@@ -123,7 +123,7 @@ export function pause(): Promise<void> | null {
   );
 }
 
-function modelOf(spec: ModelSpec, closed: boolean): Promise<Model> {
+export function modelOf(spec: ModelSpec, closed: boolean): Promise<Model> {
   const key = `${spec.id}${closed ? " closed" : ""}`;
   let model = models.get(key);
   if (!model) {
@@ -362,9 +362,9 @@ function release(root: THREE.Object3D) {
  * rack is the plane z = 0 and the viewer stands on the positive side.
  */
 export class Stage {
-  private renderer: THREE.WebGLRenderer;
-  private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(26, 1, 40, 9000);
+  protected renderer: THREE.WebGLRenderer;
+  protected scene = new THREE.Scene();
+  protected camera = new THREE.PerspectiveCamera(26, 1, 40, 9000);
   private light = new THREE.DirectionalLight("#fff7ec", 1.8);
   /** From the viewer's side: without it the fronts in the rack would be all in the shade. */
   private fill = new THREE.DirectionalLight("#eaf1ff", 0);
@@ -372,29 +372,29 @@ export class Stage {
   private rack = new THREE.Group();
   private rackShadow: ReturnType<typeof floorShadow> | null = null;
   private serverShadow = floorShadow(482, 700);
-  private air: Record<Edge, ReturnType<typeof airflow>> = { intake: airflow(), exhaust: airflow() };
-  private flowing: Edge[] = [];
-  private units = new Map<string, Unit>();
+  protected air: Record<Edge, ReturnType<typeof airflow>> = { intake: airflow(), exhaust: airflow() };
+  protected flowing: Edge[] = [];
+  protected units = new Map<string, Unit>();
   private layout: RackLayout = layoutRack([]);
-  private calm = matchMedia("(prefers-reduced-motion: reduce)");
+  protected calm = matchMedia("(prefers-reduced-motion: reduce)");
   private stopWatching: () => void;
 
-  private width = 1;
-  private height = 1;
+  protected width = 1;
+  protected height = 1;
   private ratio = Math.min(devicePixelRatio || 1, 2);
   private slowFrames = 0;
-  private padding: { rack: Padding; beside: Padding; between: Padding } = {
+  protected padding: { rack: Padding; beside: Padding; between: Padding } = {
     rack: { top: 0, right: 0, bottom: 0, left: 0 },
     beside: { top: 0, right: 0, bottom: 0, left: 0 },
     between: { top: 0, right: 0, bottom: 0, left: 0 },
   };
 
-  private current = newPose();
-  private goal = newPose();
+  protected current = newPose();
+  protected goal = newPose();
   private rackPose = newPose();
   private serverPose = newPose();
   /** The view was turned or zoomed by hand: a slightly different size does not undo it. */
-  private byHand = false;
+  protected byHand = false;
   /** The size the view was last made for. */
   private framed: [number, number] = [1, 1];
 
@@ -402,7 +402,7 @@ export class Stage {
   private progress = 0;
   private direction: -1 | 0 | 1 = 0;
   private wanted: string | null = null;
-  private opened: { unit: Unit; model: Model; drawing: Drawing } | null = null;
+  protected opened: { unit: Unit; model: Model; drawing: Drawing } | null = null;
 
   private bezels = true;
   /** 0 with the bezels on, 1 once they are off. */
@@ -430,12 +430,12 @@ export class Stage {
   private pointerAt: [number, number] | null = null;
   private caster = new THREE.Raycaster();
 
-  private needed = true;
+  protected needed = true;
   private frame = 0;
-  private lastTick = 0;
+  protected lastTick = 0;
   private lastDrawn = 0;
   private visible = true;
-  private disposed = false;
+  protected disposed = false;
   private building = 0;
 
   private canvas = document.createElement("canvas");
@@ -722,7 +722,7 @@ export class Stage {
     this.applyTheme();
   }
 
-  private dress(unit: Unit, data: StageUnit, always = false) {
+  protected dress(unit: Unit, data: StageUnit, always = false) {
     const before = unit.data;
     unit.data = data;
     const key = ({ lit, alarm, lines }: StageUnit) => JSON.stringify([lit, alarm, lines]);
@@ -760,7 +760,7 @@ export class Stage {
     this.mark("groups", []);
   }
 
-  private applyTheme() {
+  protected applyTheme() {
     const dark = document.documentElement.classList.contains("dark");
     this.renderer.toneMappingExposure = dark ? 0.92 : 1.06;
     this.scene.environmentIntensity = dark ? 0.86 : 1;
@@ -815,7 +815,7 @@ export class Stage {
   }
 
   /** Puts everything where the progress says. */
-  private arrange() {
+  protected arrange() {
     const p = this.progress;
     for (const [id, unit] of this.units) {
       unit.root.position.z = unit.nudge;
@@ -856,7 +856,7 @@ export class Stage {
 
   /* --- Camera --- */
 
-  private place(pose: Pose) {
+  protected place(pose: Pose) {
     const { camera } = this;
     const e = pose.elevation * RAD;
     const a = pose.azimuth * RAD;
@@ -873,7 +873,7 @@ export class Stage {
     camera.updateMatrixWorld();
   }
 
-  private boxOf(view: "rack" | "server"): Box {
+  protected boxOf(view: "rack" | "server"): Box {
     if (view === "server") {
       const { root, data } = this.opened!.unit;
       const [width, height, depth] = data.spec.size;
@@ -891,7 +891,7 @@ export class Stage {
   }
 
   /** The pose that makes the rack or the server fill the free part of the picture. */
-  private fit(view: "rack" | "server"): Pose {
+  protected fit(view: "rack" | "server"): Pose {
     const { camera, width, height } = this;
     const { center, size } = this.boxOf(view);
     const pad = view === "server" ? this.serverPadding : this.padding.rack;
@@ -937,7 +937,7 @@ export class Stage {
   }
 
   /** Moves the middle of the picture to the middle of its free part. */
-  private offset() {
+  protected offset() {
     const { rack } = this.padding;
     const server = this.serverPadding;
     const k = ease(this.progress);
@@ -946,7 +946,7 @@ export class Stage {
     this.camera.setViewOffset(this.width, this.height, x, y, this.width, this.height);
   }
 
-  private refit(jump: boolean) {
+  protected refit(jump: boolean) {
     if (this.direction !== 0) {
       copyPose(this.rackPose, this.fit("rack"));
       copyPose(this.serverPose, this.fit("server"));
@@ -1155,7 +1155,7 @@ export class Stage {
 
   /* --- Drawing: only while something moves --- */
 
-  private wake() {
+  protected wake() {
     this.needed = true;
     if (!this.frame && !this.disposed && this.visible && !document.hidden) {
       this.frame = requestAnimationFrame(this.tick);
@@ -1190,7 +1190,7 @@ export class Stage {
     }
   };
 
-  private moveCamera(dt: number): boolean {
+  protected moveCamera(dt: number): boolean {
     const { current, goal } = this;
     if (this.direction !== 0) {
       this.progress = clamp(this.progress + (this.direction * dt * 1000) / OPENING_MS, 0, 1);
@@ -1282,7 +1282,7 @@ export class Stage {
     return blowing;
   }
 
-  private draw(now: number) {
+  protected draw(now: number) {
     this.opened?.drawing.spin(this.angles);
     this.place(this.current);
     this.renderer.render(this.scene, this.camera);

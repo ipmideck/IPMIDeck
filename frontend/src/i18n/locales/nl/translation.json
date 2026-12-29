@@ -672,6 +672,12 @@
   "setup": {
     "welcomeTitle": "Welkom bij IPMIDeck",
     "getStarted": "Aan de slag",
+    "picker": {
+      "stop": "Stoppen",
+      "play": "Servers doorlopen",
+      "previous": "Vorige server",
+      "next": "Volgende server"
+    },
     "steps": {
       "welcome": "Welkom",
       "authSetup": "Authenticatie",
@@ -680,11 +686,8 @@
     },
     "auth": {
       "title": "Aanmelden vereisen?",
-      "subtitle": "Kies of IPMIDeck wordt beschermd met een gebruikersnaam en wachtwoord, of open blijft voor iedereen op je netwerk. Je kunt dit later wijzigen in Instellingen.",
       "yesTitle": "Ja, aanmelden vereisen",
-      "yesDescription": "Bescherm het dashboard met een gebruikersnaam en wachtwoord.",
       "noTitle": "Nee, open toegang",
-      "noDescription": "Iedereen op je LAN kan IPMIDeck gebruiken zonder aan te melden.",
       "yourCredentials": "Je inloggegevens",
       "usernamePlaceholder": "Gebruikersnaam",
       "passwordPlaceholder": "Wachtwoord",
@@ -693,7 +696,6 @@
       "credentialsRequired": "Gebruikersnaam en wachtwoord zijn vereist.",
       "applyFailed": "Kan de authenticatie-instelling niet toepassen.",
       "updateChecksLabel": "IPMIDeck mag naar nieuwe versies zoeken",
-      "updateChecksHint": "Eens per dag; alleen naam en versie worden verstuurd.",
       "updateChecksSaveFailed": "Je keuze voor updatecontroles kon niet worden opgeslagen. Je kunt dit later instellen via {{where}}."
     },
     "server": {

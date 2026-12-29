@@ -672,6 +672,12 @@
   "setup": {
     "welcomeTitle": "Welcome to IPMIDeck",
     "getStarted": "Get Started",
+    "picker": {
+      "stop": "Stop",
+      "play": "Go through the servers",
+      "previous": "Previous server",
+      "next": "Next server"
+    },
     "steps": {
       "welcome": "Welcome",
       "authSetup": "Auth Setup",
@@ -680,11 +686,8 @@
     },
     "auth": {
       "title": "Require login?",
-      "subtitle": "Choose whether IPMIDeck is protected by a username and password, or left open to anyone on your network. You can change this later in Settings.",
       "yesTitle": "Yes, require login",
-      "yesDescription": "Protect the dashboard with a username and password.",
       "noTitle": "No, open access",
-      "noDescription": "Anyone on your LAN can use IPMIDeck without logging in.",
       "yourCredentials": "Your credentials",
       "usernamePlaceholder": "Username",
       "passwordPlaceholder": "Password",
@@ -693,7 +696,6 @@
       "credentialsRequired": "Username and password are required.",
       "applyFailed": "Failed to apply authentication setting.",
       "updateChecksLabel": "Let IPMIDeck check for new versions",
-      "updateChecksHint": "Once a day, sending only the product name and version.",
       "updateChecksSaveFailed": "Your answer about update checks could not be saved. You can set it later in {{where}}."
     },
     "server": {

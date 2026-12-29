@@ -672,6 +672,12 @@
   "setup": {
     "welcomeTitle": "Bienvenue sur IPMIDeck",
     "getStarted": "Commencer",
+    "picker": {
+      "stop": "Arrêter",
+      "play": "Faire défiler les serveurs",
+      "previous": "Serveur précédent",
+      "next": "Serveur suivant"
+    },
     "steps": {
       "welcome": "Bienvenue",
       "authSetup": "Authentification",
@@ -680,11 +686,8 @@
     },
     "auth": {
       "title": "Exiger une connexion ?",
-      "subtitle": "Choisissez si IPMIDeck est protégé par un nom d'utilisateur et un mot de passe, ou laissé ouvert à toute personne sur votre réseau. Vous pourrez modifier cela plus tard dans les Paramètres.",
       "yesTitle": "Oui, exiger une connexion",
-      "yesDescription": "Protégez le tableau de bord avec un nom d'utilisateur et un mot de passe.",
       "noTitle": "Non, accès ouvert",
-      "noDescription": "Toute personne sur votre réseau local peut utiliser IPMIDeck sans se connecter.",
       "yourCredentials": "Vos identifiants",
       "usernamePlaceholder": "Nom d'utilisateur",
       "passwordPlaceholder": "Mot de passe",
@@ -693,7 +696,6 @@
       "credentialsRequired": "Le nom d'utilisateur et le mot de passe sont requis.",
       "applyFailed": "Échec de l'application du paramètre d'authentification.",
       "updateChecksLabel": "Autoriser IPMIDeck à rechercher de nouvelles versions",
-      "updateChecksHint": "Une fois par jour, en n'envoyant que le nom et la version.",
       "updateChecksSaveFailed": "Votre choix concernant la vérification des mises à jour n'a pas pu être enregistré. Vous pourrez le définir plus tard dans {{where}}."
     },
     "server": {

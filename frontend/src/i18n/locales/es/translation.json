@@ -672,6 +672,12 @@
   "setup": {
     "welcomeTitle": "Bienvenido a IPMIDeck",
     "getStarted": "Empezar",
+    "picker": {
+      "stop": "Detener",
+      "play": "Recorrer los servidores",
+      "previous": "Servidor anterior",
+      "next": "Servidor siguiente"
+    },
     "steps": {
       "welcome": "Bienvenido",
       "authSetup": "Autenticación",
@@ -680,11 +686,8 @@
     },
     "auth": {
       "title": "¿Requerir inicio de sesión?",
-      "subtitle": "Elige si IPMIDeck está protegido por usuario y contraseña, o abierto a cualquiera en tu red. Puedes cambiarlo más tarde en los Ajustes.",
       "yesTitle": "Sí, pedir inicio de sesión",
-      "yesDescription": "Protege el panel con un usuario y una contraseña.",
       "noTitle": "No, acceso abierto",
-      "noDescription": "Cualquiera en tu red local puede usar IPMIDeck sin iniciar sesión.",
       "yourCredentials": "Tus credenciales",
       "usernamePlaceholder": "Usuario",
       "passwordPlaceholder": "Contraseña",
@@ -693,7 +696,6 @@
       "credentialsRequired": "El usuario y la contraseña son obligatorios.",
       "applyFailed": "No se pudo aplicar el ajuste de autenticación.",
       "updateChecksLabel": "Permitir que IPMIDeck busque versiones nuevas",
-      "updateChecksHint": "Una vez al día; solo envía el nombre y la versión.",
       "updateChecksSaveFailed": "No se pudo guardar tu respuesta sobre la búsqueda de actualizaciones. Puedes ajustarla más tarde en {{where}}."
     },
     "server": {

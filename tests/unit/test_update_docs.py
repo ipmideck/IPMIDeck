@@ -1,14 +1,12 @@
 """What the operator is told about how often IPMIDeck checks has to be what the server does.
 
-The README and the setup question are read before anyone agrees to the check, so each number
-they give is pinned to the constant that implements it: changing the cadence without changing
-the words fails here. The setup question stays one line and names only the daily cadence. The changelog entry is kept short by its own convention and leaves the
-numbers to the README.
+The README is where it is explained before anyone agrees to the check, so each number it gives is
+pinned to the constant that implements it: changing the cadence without changing the words fails
+here. The setup question gives no numbers, and the changelog entry leaves them to the README.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
@@ -37,14 +35,3 @@ def test_the_readme_states_the_cadence_the_service_keeps():
     assert svc.CHECK_INTERVAL_SECONDS == 24 * 3600
     assert "stable release is never offered a pre-release" in text
     assert "again after an hour" not in text
-
-
-def test_the_setup_question_states_the_cadence_in_one_line():
-    """The wizard keeps it to a line; the retry details live in the README, pinned above."""
-    catalog = json.loads(
-        (ROOT / "frontend/src/i18n/locales/en/translation.json").read_text(encoding="utf-8")
-    )
-    hint = catalog["setup"]["auth"]["updateChecksHint"]
-    assert svc.CHECK_INTERVAL_SECONDS == 24 * 3600
-    assert "once a day" in hint.lower()
-    assert len(hint) <= 70

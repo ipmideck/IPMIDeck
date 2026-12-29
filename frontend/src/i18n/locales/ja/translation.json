@@ -671,6 +671,12 @@
   "setup": {
     "welcomeTitle": "IPMIDeck へようこそ",
     "getStarted": "始める",
+    "picker": {
+      "stop": "停止",
+      "play": "サーバーを順に表示",
+      "previous": "前のサーバー",
+      "next": "次のサーバー"
+    },
     "steps": {
       "welcome": "ようこそ",
       "authSetup": "認証",
@@ -679,11 +685,8 @@
     },
     "auth": {
       "title": "ログインを要求しますか？",
-      "subtitle": "IPMIDeck をユーザー名とパスワードで保護するか、ネットワーク上の誰にでも開放するかを選択します。これは後で設定から変更できます。",
       "yesTitle": "はい、ログインを要求",
-      "yesDescription": "ユーザー名とパスワードでダッシュボードを保護します。",
       "noTitle": "いいえ、開放アクセス",
-      "noDescription": "LAN 上の誰でもログインせずに IPMIDeck を使用できます。",
       "yourCredentials": "あなたの認証情報",
       "usernamePlaceholder": "ユーザー名",
       "passwordPlaceholder": "パスワード",
@@ -692,7 +695,6 @@
       "credentialsRequired": "ユーザー名とパスワードは必須です。",
       "applyFailed": "認証設定の適用に失敗しました。",
       "updateChecksLabel": "IPMIDeck が新しいバージョンを確認することを許可する",
-      "updateChecksHint": "1 日 1 回。送信するのは製品名とバージョンだけです。",
       "updateChecksSaveFailed": "更新チェックに関する選択を保存できませんでした。後で {{where}} から設定できます。"
     },
     "server": {

@@ -671,6 +671,12 @@
   "setup": {
     "welcomeTitle": "欢迎使用 IPMIDeck",
     "getStarted": "开始",
+    "picker": {
+      "stop": "停止",
+      "play": "依次查看服务器",
+      "previous": "上一台服务器",
+      "next": "下一台服务器"
+    },
     "steps": {
       "welcome": "欢迎",
       "authSetup": "身份验证",
@@ -679,11 +685,8 @@
     },
     "auth": {
       "title": "需要登录吗？",
-      "subtitle": "选择 IPMIDeck 是否需要用户名和密码保护，还是对网络上的任何人开放。您可以稍后在设置中更改。",
       "yesTitle": "是，需要登录",
-      "yesDescription": "用用户名和密码保护仪表盘。",
       "noTitle": "否，开放访问",
-      "noDescription": "局域网上的任何人无需登录即可使用 IPMIDeck。",
       "yourCredentials": "您的凭据",
       "usernamePlaceholder": "用户名",
       "passwordPlaceholder": "密码",
@@ -692,7 +695,6 @@
       "credentialsRequired": "需要用户名和密码。",
       "applyFailed": "应用身份验证设置失败。",
       "updateChecksLabel": "允许 IPMIDeck 检查新版本",
-      "updateChecksHint": "每天一次，只发送产品名称和版本。",
       "updateChecksSaveFailed": "无法保存您关于更新检查的选择。您可以稍后在 {{where}} 中设置。"
     },
     "server": {

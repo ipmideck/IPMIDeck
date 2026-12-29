@@ -24,6 +24,15 @@ vi.mock("sonner", () => ({
   toast: { warning: vi.fn(), error: vi.fn(), success: vi.fn(), info: vi.fn() },
 }));
 
+// There is no 3D here: the welcome page has to do without.
+vi.mock("@/modules/rack/welcomeStage", () => ({
+  WelcomeStage: class {
+    constructor() {
+      throw new Error("no 3D");
+    }
+  },
+}));
+
 import { get, post, put } from "@/api/client";
 import { toast } from "sonner";
 import SetupPage from "@/pages/SetupPage";
@@ -51,11 +60,17 @@ function checkbox(): HTMLInputElement {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("reduced-motion"),
+    addEventListener() {},
+    removeEventListener() {},
+  }));
   useAuthStore.setState({ hasUser: false });
 });
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 describe("the setup wizard's update question", () => {
@@ -64,7 +79,7 @@ describe("the setup wizard's update question", () => {
     renderWizardAtAuthStep();
     await goToAuthStep(user);
     // The same screen still carries the account decision — no extra step was inserted.
-    expect(screen.getByText(/Protect the dashboard/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /require login/i })).toBeTruthy();
     expect(checkbox()).toBeTruthy();
   });
 

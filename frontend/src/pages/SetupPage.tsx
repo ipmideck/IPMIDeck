@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -9,10 +9,14 @@ import { LanguageSelect } from "@/components/LanguageSelect";
 import { IpmitoolBanner } from "@/components/IpmitoolBanner";
 import { accepted, refusalText } from "@/lib/refusal";
 import { cn } from "@/lib/utils";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { VENDORS, TIER_LABEL_KEY } from "@/lib/vendors";
 import { ModelFields } from "@/modules/rack/ModelFields";
 import type { ModelPick } from "@/modules/rack/drawn";
 import { useRackModelsStore } from "@/stores/rack-models-store";
+import { INERT } from "@/pages/welcome/Greeting";
+import { OpenServer } from "@/pages/welcome/OpenServer";
+import "@/pages/welcome/welcome.css";
 import {
   ServerCog,
   User,
@@ -41,6 +45,23 @@ const fieldClass =
 // Vendor list + tier badges come from the single source of truth (@/lib/vendors).
 const STEP_KEYS = ["welcome", "authSetup", "addServer", "done"] as const;
 
+/** How long the welcome page takes to go, behind the next step. */
+const LEAVING_MS = 800;
+
+/** The logo of the welcome page becomes the picture of the next step. */
+function fly(tile: HTMLElement, from: DOMRect) {
+  const to = tile.getBoundingClientRect();
+  const move = { duration: 780, easing: "cubic-bezier(0.22, 1, 0.36, 1)" };
+  tile.animate(
+    [{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: "none" }],
+    move
+  );
+  tile.lastElementChild!.animate(
+    [{ opacity: 1 }, { opacity: 1, offset: 0.45 }, { opacity: 0 }],
+    { ...move, easing: "ease-in-out" }
+  );
+}
+
 export default function SetupPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -50,6 +71,24 @@ export default function SetupPage() {
   // Once the account exists (created here, or before a page reload) the wizard skips its step:
   // the server would refuse a second one, and credentials typed there would not be the real ones.
   const hasUser = useAuthStore((s) => s.hasUser);
+
+  // The welcome page: at first only the server is there, then the title and the bar above.
+  const calm = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const [greeted, setGreeted] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const logo = useRef<DOMRect | null>(null);
+  const tile = useRef<HTMLDivElement>(null);
+  function begin(from: DOMRect) {
+    setStep(hasUser ? 2 : 1);
+    if (calm) return;
+    logo.current = from;
+    setLeaving(true);
+    setTimeout(() => setLeaving(false), LEAVING_MS);
+  }
+  useLayoutEffect(() => {
+    if (logo.current && tile.current) fly(tile.current, logo.current);
+    logo.current = null;
+  }, [step]);
 
   // Auth state
   const [requireLogin, setRequireLogin] = useState(true); // default "Yes" (require login) — secure-by-default per REVIEWS LOW; operator may switch to "No" (open access)
@@ -221,12 +260,12 @@ export default function SetupPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground">
+    <div className="relative flex min-h-screen flex-col overflow-x-clip bg-background text-foreground">
       {/* Mounted only on the server step: by then the account decision is made, so the config
        * read it relies on is allowed, and this is where a missing ipmitool first matters. */}
       {step === 2 && <IpmitoolBanner />}
       {/* Stepper — relative wrapper so the language box can sit top-right on every step (D-09/D-10) */}
-      <div className="relative">
+      <div data-on={greeted} {...(greeted ? {} : INERT)} className="setup-chrome relative z-20">
         {/* Onboarding language box: detected default (i18next), correctable, switches the wizard immediately (D-09/D-10/D-12) */}
         <div className="flex justify-end px-6 pt-4 lg:absolute lg:right-6 lg:top-10 lg:z-10 lg:p-0">
           <LanguageSelect className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground" />
@@ -268,40 +307,29 @@ export default function SetupPage() {
         </div>
       </div>
 
-      {/* Content */}
-      <div className="mx-auto flex w-full max-w-lg flex-1 flex-col items-center justify-center px-6 pb-20">
-        {/* Step 0: Welcome */}
-        {step === 0 && (
-          <div className="flex flex-col items-center text-center">
-            {/* Brand presence (D-06): the same navy mark + IPMIDeck wordmark the
-             * Login screen uses, so the first-run wizard reads as the same product
-             * (and the marketing site) on sight. No new color — navy --primary. */}
-            <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-sm">
-              <ServerCog className="h-8 w-8" aria-hidden="true" />
-            </div>
-            <h1 className="text-2xl font-bold tracking-tight">{t("setup.welcomeTitle")}</h1>
-            <button
-              onClick={() => setStep(hasUser ? 2 : 1)}
-              className="mt-8 inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] hover:bg-primary/90 transition-colors"
-            >
-              {t("setup.getStarted")}
-              <ChevronRight className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-        )}
+      {(step === 0 || leaving) && (
+        <OpenServer start={begin} leaving={leaving && step > 0} seen={greeted} onGreet={() => setGreeted(true)} />
+      )}
 
+      {/* Content. The key makes each step come in by itself. */}
+      {step > 0 && (
+      <div
+        key={step}
+        style={{ "--wait": leaving ? "240ms" : "0ms" } as React.CSSProperties}
+        className="relative z-10 mx-auto flex w-full max-w-lg flex-1 flex-col items-center justify-center px-6 pb-20"
+      >
         {/* Step 1: Auth Setup */}
         {step === 1 && (
-          <div className="flex w-full flex-col items-center text-center">
-            <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-primary/20 to-primary/5 ring-1 ring-primary/20">
+          <div className="setup-step flex w-full flex-col items-center text-center">
+            <div ref={tile} className="setup-tile relative z-10 mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-primary/20 to-primary/5 ring-1 ring-primary/20">
               <ShieldCheck className="h-8 w-8 text-link" />
+              <span aria-hidden="true" className="absolute inset-0 flex items-center justify-center rounded-2xl bg-primary text-primary-foreground opacity-0">
+                <ServerCog className="h-8 w-8" />
+              </span>
             </div>
             <h1 className="text-2xl font-bold tracking-tight">{t("setup.auth.title")}</h1>
-            <p className="mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
-              {t("setup.auth.subtitle")}
-            </p>
 
-            <div className="mt-7 w-full max-w-md space-y-3 text-left">
+            <div className="setup-pieces mt-7 w-full max-w-md space-y-3 text-left">
               {/* Option: require login */}
               <button
                 type="button"
@@ -327,9 +355,6 @@ export default function SetupPage() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold text-foreground">
                     {t("setup.auth.yesTitle")}
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-                    {t("setup.auth.yesDescription")}
                   </span>
                 </span>
                 <span
@@ -369,9 +394,6 @@ export default function SetupPage() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold text-foreground">
                     {t("setup.auth.noTitle")}
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-                    {t("setup.auth.noDescription")}
                   </span>
                 </span>
                 <span
@@ -454,7 +476,7 @@ export default function SetupPage() {
                   trade than one more line on a screen the operator is already reading. */}
               <label
                 htmlFor="setup-update-checks"
-                className="flex cursor-pointer items-start gap-3 rounded-xl border border-border/60 bg-muted/20 p-4"
+                className="flex cursor-pointer items-center gap-3 rounded-xl border border-border/60 bg-muted/20 p-4"
               >
                   <input
                     id="setup-update-checks"
@@ -462,8 +484,7 @@ export default function SetupPage() {
                     checked={allowUpdateChecks}
                     onChange={(e) => setAllowUpdateChecks(e.target.checked)}
                     aria-labelledby="setup-update-checks-label"
-                    aria-describedby="setup-update-checks-hint"
-                    className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[var(--color-primary)]"
+                    className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--color-primary)]"
                   />
                   <span className="min-w-0">
                     <span
@@ -471,12 +492,6 @@ export default function SetupPage() {
                       className="block text-sm font-medium text-foreground"
                     >
                       {t("setup.auth.updateChecksLabel")}
-                    </span>
-                    <span
-                      id="setup-update-checks-hint"
-                      className="mt-1 block text-xs leading-relaxed text-muted-foreground"
-                    >
-                      {t("setup.auth.updateChecksHint")}
                     </span>
                   </span>
               </label>
@@ -520,7 +535,7 @@ export default function SetupPage() {
 
         {/* Step 2: Add Server */}
         {step === 2 && (
-          <div className="flex w-full flex-col items-center text-center">
+          <div className="setup-step flex w-full flex-col items-center text-center">
             <h1 className="text-xl font-bold">{t("setup.server.title")}</h1>
             <p className="mt-2 max-w-sm text-sm text-muted-foreground">
               {t("setup.server.subtitle")}
@@ -711,6 +726,7 @@ export default function SetupPage() {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }
