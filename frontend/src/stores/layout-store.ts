@@ -14,9 +14,10 @@ export interface WidgetLayout {
 
 interface LayoutState {
   layout: WidgetLayout[];
+  /** The saved one has arrived. Until then nothing may be saved over it. */
+  loaded: boolean;
   setLayout: (layout: WidgetLayout[]) => void;
   addWidget: (widget: WidgetLayout) => void;
-  removeWidget: (id: string) => void;
   updateLayout: (layouts: Array<{ i: string; x: number; y: number; w: number; h: number }>) => void;
   setWidgetServer: (id: string, serverId: string) => void;
   updateWidgetConfig: (id: string, config: Record<string, unknown>) => void;
@@ -24,14 +25,12 @@ interface LayoutState {
 
 export const useLayoutStore = create<LayoutState>((set) => ({
   layout: [],
+  loaded: false,
 
-  setLayout: (layout) => set({ layout }),
+  setLayout: (layout) => set({ layout, loaded: true }),
 
   addWidget: (widget) =>
     set((state) => ({ layout: [...state.layout, widget] })),
-
-  removeWidget: (id) =>
-    set((state) => ({ layout: state.layout.filter((w) => w.i !== id) })),
 
   updateLayout: (layouts) =>
     set((state) => ({

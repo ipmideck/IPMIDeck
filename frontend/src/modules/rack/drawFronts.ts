@@ -1,9 +1,11 @@
 /**
- * The script of fronts.html: makes the pictures that stand for a server where there is no 3D, and
- * the list of the drawn servers.
+ * The script of fronts.html: makes the pictures that stand for a server where there is no 3D, its
+ * front and its inside, and the list of the drawn servers.
  */
 import * as THREE from "three";
 import { buildModel, drawModel, type ModelSpec } from "@/modules/rack/engine/model.js";
+import { drawInside } from "@/modules/rack/drawInside";
+import type { InsidePlaces } from "@/modules/rack/insidePicture";
 import { MODELS, plainModel } from "@/modules/rack/models";
 import { paintDisplay, studio } from "@/modules/rack/stage";
 
@@ -75,14 +77,25 @@ const PLAIN = [1, 2, 3, 4, 5].map((units) => ({
   id: `plain-${units}u`,
 }));
 
-for (const spec of [...MODELS, ...PLAIN]) {
-  const picture = await draw(spec);
-  const saved = await fetch(`/save-front/${spec.id}.webp`, { method: "PUT", body: picture });
+async function keep(file: string, picture: Blob) {
+  const saved = await fetch(`/save-picture/${file}`, { method: "PUT", body: picture });
   const image = new Image();
   image.src = URL.createObjectURL(picture);
   image.dataset.saved = String(saved.ok);
-  document.body.append(`${spec.id}: ${Math.round(picture.size / 1024)} KB`, image);
+  document.body.append(`${file}: ${Math.round(picture.size / 1024)} KB`, image);
 }
+const list = (file: string, content: unknown) =>
+  fetch(`/save-picture/${file}`, { method: "PUT", body: JSON.stringify(content, null, 2) + "\n" });
+
+for (const spec of [...MODELS, ...PLAIN]) await keep(`fronts/${spec.id}.webp`, await draw(spec));
 const index = MODELS.map(({ id, name, version, vendor, units, match }) => ({ id, name, version, vendor, units, match }));
-await fetch("/save-front/index.json", { method: "PUT", body: JSON.stringify(index, null, 2) + "\n" });
+await list("fronts/index.json", index);
+
+const insides: Record<string, InsidePlaces> = {};
+for (const spec of MODELS) {
+  const { picture, ...places } = await drawInside(spec);
+  await keep(`insides/${spec.id}.webp`, picture);
+  insides[spec.id] = places;
+}
+await list("insides/index.json", insides);
 document.title = "Done";

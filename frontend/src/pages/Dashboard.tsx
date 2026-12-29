@@ -1,42 +1,76 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Header } from "@/components/layout/Header";
-import { WidgetGrid } from "@/components/dashboard/WidgetGrid";
+import { WidgetGrid, type DraggedWidget } from "@/components/dashboard/WidgetGrid";
 import { WidgetCatalog } from "@/components/dashboard/WidgetCatalog";
-import { useLayoutStore } from "@/stores/layout-store";
+import { useBackendOnline } from "@/stores/connection-store";
+import { useLayoutStore, type WidgetLayout } from "@/stores/layout-store";
 import { useServerStore } from "@/stores/server-store";
 import { useRangeStore } from "@/stores/range-store";
 import { useEditModeStore } from "@/stores/edit-mode-store";
 import { EmptyState } from "@/components/common/EmptyState";
 import { cn } from "@/lib/utils";
 import { get } from "@/api/client";
-import { Plus, Server, LayoutGrid, Pencil } from "lucide-react";
+import { CloudOff, Plus, Server, LayoutGrid, Pencil } from "lucide-react";
 
 export default function Dashboard() {
   const { t } = useTranslation();
-  const { layout, setLayout } = useLayoutStore();
+  const { layout, loaded, setLayout } = useLayoutStore();
+  const online = useBackendOnline();
+  const [failed, setFailed] = useState(false);
   const contextServerId = useServerStore((s) => s.contextServerId);
   const servers = useServerStore((s) => s.servers);
   const range = useRangeStore((s) => s.range);
   const setRange = useRangeStore((s) => s.setRange);
   const editMode = useEditModeStore((s) => s.editMode);
-  const toggleEditMode = useEditModeStore((s) => s.toggleEditMode);
+  const { setEditMode, toggleEditMode } = useEditModeStore();
   const navigate = useNavigate();
   const [catalogOpen, setCatalogOpen] = useState(false);
+  const [dragged, setDragged] = useState<DraggedWidget | null>(null);
+  const catalogOpener = useRef<HTMLElement | null>(null);
 
-  // Load layout from backend
-  useEffect(() => {
-    async function loadLayout() {
-      try {
-        const data = await get<{ layout: any[] }>("/api/dashboard/layout");
-        if (data.layout?.length > 0) {
-          setLayout(data.layout);
-        }
-      } catch { /* ignore */ }
+  const loadLayout = useCallback(async () => {
+    const before = useLayoutStore.getState().layout;
+    setFailed(false);
+    try {
+      const data = await get<{ layout: WidgetLayout[] }>("/api/dashboard/layout");
+      // A change made in the meantime is newer than the answer.
+      if (useLayoutStore.getState().layout === before) setLayout(data.layout);
+    } catch {
+      setFailed(true);
     }
-    loadLayout();
   }, [setLayout]);
+  useEffect(() => void loadLayout(), [loadLayout]);
+  useEffect(() => {
+    if (online && failed && !loaded) void loadLayout();
+    // Once for each time the connection comes back, not for each failure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [online]);
+
+  function openCatalog(e?: React.MouseEvent<HTMLElement>) {
+    catalogOpener.current = e?.currentTarget ?? null;
+    setCatalogOpen(true);
+  }
+  function closeCatalog() {
+    setCatalogOpen(false);
+    setDragged(null);
+    catalogOpener.current?.focus();
+  }
+
+  // Widgets can be moved while new ones are added, and after it if any came.
+  useEffect(() => {
+    if (!catalogOpen || window.matchMedia("(max-width: 767px)").matches) return;
+    const wasEditing = useEditModeStore.getState().editMode;
+    const before = useLayoutStore.getState().layout.length;
+    setEditMode(true);
+    return () => {
+      if (!wasEditing && useLayoutStore.getState().layout.length === before) setEditMode(false);
+    };
+  }, [catalogOpen, setEditMode]);
+  useEffect(() => {
+    if (!editMode) setCatalogOpen(false);
+  }, [editMode]);
 
   const hasWidgets = layout.length > 0;
   const hasServers = servers.length > 0;
@@ -45,9 +79,11 @@ export default function Dashboard() {
     <>
       <Header title={t("nav.dashboard")}>
         <button
-          onClick={() => setCatalogOpen(true)}
+          onClick={openCatalog}
+          disabled={!loaded}
+          aria-expanded={catalogOpen}
           data-tour="add-widget"
-          className="inline-flex min-h-(--control-min) items-center justify-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors md:min-h-8"
+          className="inline-flex min-h-(--control-min) items-center justify-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8"
         >
           <Plus className="h-3.5 w-3.5" />
           {t("widget.addWidget")}
@@ -97,9 +133,22 @@ export default function Dashboard() {
           board from sprawling on ultrawide/wall displays while the generous top
           padding gives the first row of tiles room to breathe (rhythm, not flatness). */}
       <div className="flex-1 overflow-auto px-4 pb-6 pt-5 sm:px-6">
-        <div className="mx-auto w-full max-w-[1600px]">
-        {hasWidgets && hasServers ? (
-          <WidgetGrid />
+        <div className="mx-auto flex min-h-full w-full max-w-[1600px] flex-col">
+        {hasServers && !loaded ? (
+          failed ? (
+            <EmptyState
+              icon={CloudOff}
+              title={t("dashboard.loadErrorTitle")}
+              description={t("dashboard.loadErrorHint")}
+              action={{ label: t("common.retry"), onClick: () => void loadLayout() }}
+            />
+          ) : (
+            <div className="flex flex-1 items-center justify-center py-24">
+              <div className="h-5 w-5 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
+            </div>
+          )
+        ) : hasServers && (hasWidgets || catalogOpen) ? (
+          <WidgetGrid adding={catalogOpen} dragged={dragged} onDropped={() => setDragged(null)} />
         ) : !hasServers ? (
           <EmptyState
             icon={Server}
@@ -112,12 +161,12 @@ export default function Dashboard() {
             icon={LayoutGrid}
             title={t("dashboard.emptyTitle")}
             description={t("dashboard.emptyDescription")}
-            action={{ label: t("dashboard.addFirstWidget"), onClick: () => setCatalogOpen(true) }}
+            action={{ label: t("dashboard.addFirstWidget"), onClick: () => openCatalog() }}
           />
         )}
         </div>
       </div>
-      <WidgetCatalog open={catalogOpen} onClose={() => setCatalogOpen(false)} />
+      {catalogOpen && <WidgetCatalog onClose={closeCatalog} onDrag={setDragged} />}
     </>
   );
 }

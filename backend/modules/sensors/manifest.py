@@ -50,6 +50,14 @@ module = ModuleManifest(
             "category": "monitoring",
         },
         {
+            "id": "sensors-inside",
+            "name": "Inside the Server",
+            "description": "The server from above, with a reading on every processor, fan and power supply",
+            "sizes": ["2x2", "3x3", "4x4", "2x5"],
+            "default_size": "4x4",
+            "category": "monitoring",
+        },
+        {
             "id": "sensors-comparison",
             "name": "Sensor Comparison",
             "description": "Compare the same sensor across multiple servers",

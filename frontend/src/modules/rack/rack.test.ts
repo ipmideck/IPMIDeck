@@ -117,6 +117,13 @@ describe("matchSensors", () => {
       "fan-2": ["Fan2A", "Fan2B"],
     });
     expect(matchSensors(spec, fans("FANA", "FANB")).parts).toEqual({ "fan-1": ["FANA"], "fan-2": ["FANB"] });
+    // FAN3 gives no reading: the others do not take its place.
+    expect(matchSensors(spec, fans("FAN1", "FAN2", "FAN4", "FANA")).parts).toEqual({
+      "fan-1": ["FAN1"],
+      "fan-2": ["FAN2"],
+      "fan-4": ["FAN4"],
+      "fan-5": ["FANA"],
+    });
   });
 
   it("does not take memory or regulators for a processor", () => {
@@ -127,6 +134,21 @@ describe("matchSensors", () => {
     };
     expect(matchSensors(spec, readings).parts).toEqual({ "cpu-1": ["CPU1 Temp"] });
     expect(countParts(readings)).toEqual({ fans: 0, cpus: 1, psus: 0 });
+  });
+
+  it("follows the servers that count their processors from 0", () => {
+    const readings = { "CPU0 Temp": r("temperature", 40), "CPU1 Temp": r("temperature", 45) };
+    expect(matchSensors(spec, readings).parts).toEqual({ "cpu-1": ["CPU0 Temp"], "cpu-2": ["CPU1 Temp"] });
+    expect(countParts(readings).cpus).toBe(2);
+  });
+
+  it("keeps the number of a power supply when another one is dead", () => {
+    const { supplies } = matchSensors(spec, {
+      "12V": r("voltage", 12),
+      "Voltage 2": r("voltage", 229),
+      "Current 2": r("current", 0.6),
+    });
+    expect(supplies.map((s) => [s.number, s.voltage, s.sensors])).toEqual([[2, 229, ["Voltage 2", "Current 2"]]]);
   });
 
   it("knows a power supply by its state alone", () => {

@@ -12,6 +12,7 @@ export interface Supply {
   current: number | null;
   /** As the server judges it; null when it gives no state. */
   status: "ok" | "warning" | "critical" | null;
+  sensors: string[];
 }
 
 /** Which sensors belong to which part of a model, by part id. */
@@ -47,7 +48,8 @@ export function processorSensors(readings: Readings): Map<number, string> {
     const number = Number(match[1] || 1);
     if (!found.has(number)) found.set(number, name);
   }
-  return found;
+  // Some servers count from 0.
+  return found.has(0) ? new Map([...found].map(([number, name]) => [number + 1, name])) : found;
 }
 
 const WORST = ["critical", "warning", "ok"] as const;
@@ -56,23 +58,25 @@ const WORST = ["critical", "warning", "ok"] as const;
 export function supplies(readings: Readings): Supply[] {
   const measured = detectPSUs(readings);
   if (measured.length > 0) {
-    return measured.map(({ index, voltage, current, status }) => ({
+    return measured.map(({ index, voltage, current, status, sensors }) => ({
       number: index,
       voltage,
       current,
+      sensors,
       status: status === "ok" ? "ok" : status === "predictive" ? "warning" : status === "failed" ? "critical" : null,
     }));
   }
   const states = new Map<number, string[]>();
   for (const name of Object.keys(readings).sort(naturalCompare)) {
     const match = /^(?:psu?|power supply)[\s_#-]*(\d)/i.exec(name);
-    if (match) states.set(Number(match[1]), [...(states.get(Number(match[1])) ?? []), readings[name].status]);
+    if (match) states.set(Number(match[1]), [...(states.get(Number(match[1])) ?? []), name]);
   }
-  return [...states].map(([number, found]) => ({
+  return [...states].map(([number, sensors]) => ({
     number,
     voltage: null,
     current: null,
-    status: WORST.find((s) => found.includes(s)) ?? null,
+    status: WORST.find((s) => sensors.some((name) => readings[name].status === s)) ?? null,
+    sensors,
   }));
 }
 
@@ -89,7 +93,10 @@ export function matchSensors(spec: ModelSpec, readings: Readings): PartSensors {
   const has = new Set(spec.parts.map((p) => p.id));
   const slots = spec.parts.filter((p) => p.kind === "fan").length;
   const fans = fanSensors(readings);
-  const numbers = fans.map(([name]) => numberIn(name));
+  const named = fans.map(([name]) => numberIn(name));
+  // "FANA" comes after "FAN4", also when one of those before it gives no reading.
+  let last = Math.max(0, ...named);
+  const numbers = named.map((n) => n || ++last);
   // By the number in the name when that tells them apart, otherwise one after the other.
   const numbered = new Set(numbers).size === fans.length && numbers.every((n) => n >= 1 && n <= slots);
   fans.forEach((names, i) => {

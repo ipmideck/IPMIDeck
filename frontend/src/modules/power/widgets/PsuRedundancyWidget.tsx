@@ -26,6 +26,7 @@ interface DetectedPSU {
   voltage: number | null;
   current: number | null;
   status: PSUStatus;
+  sensors: string[];
 }
 
 /**
@@ -64,33 +65,40 @@ export function detectPSUs(readings: Record<string, SensorReading> | undefined):
   const allVoltages = named
     .filter((s) => s.type === "voltage")
     .sort((a, b) => naturalCompare(a.name, b.name));
-  // "Voltage 1" goes with "Current 1". Without this a board rail such as "12V", which sorts
-  // first, would be taken for the first power supply.
+  // "Voltage 1" goes with "Current 1", and both are of power supply 1: with the first one dead,
+  // the second is still the second. Without this a board rail such as "12V", which sorts first,
+  // would be taken for the first power supply.
   const number = (name: string) => name.match(/(\d+)\s*$/)?.[1];
-  const numbers = new Set(currents.map((c) => number(c.name)).filter(Boolean));
-  const numbered = allVoltages.filter((v) => numbers.has(number(v.name)));
-  const voltages = numbered.length > 0 ? numbered : allVoltages;
-  const count = Math.min(voltages.length, currents.length);
+  const numbered = currents.flatMap((c, i) => {
+    const at = number(c.name);
+    const v = at && allVoltages.find(({ name }) => number(name) === at);
+    const again = currents.findIndex(({ name }) => number(name) === at) !== i;
+    return v && !again ? [{ v, c, at: Number(at) }] : [];
+  });
+  const pairs =
+    numbered.length > 0
+      ? numbered
+      : currents.slice(0, allVoltages.length).map((c, i) => ({ v: allVoltages[i], c, at: i + 1 }));
+  // Some servers count from 0.
+  const first = pairs.some(({ at }) => at === 0) ? 1 : 0;
   const psus: DetectedPSU[] = [];
-  for (let i = 0; i < count; i++) {
-    const v = voltages[i];
-    const c = currents[i];
-    const voltage = v?.value ?? null;
-    const current = c?.value ?? null;
+  for (const { v, c, at } of pairs) {
+    const voltage = v.value ?? null;
+    const current = c.value ?? null;
     let status: PSUStatus;
     if (voltage == null || current == null) {
       status = "missing";
     } else {
       // Worst-of-the-pair: a critical on either rail fails the PSU.
-      const vSt = statusFromReading(v?.status);
-      const cSt = statusFromReading(c?.status);
+      const vSt = statusFromReading(v.status);
+      const cSt = statusFromReading(c.status);
       status = vSt === "failed" || cSt === "failed"
         ? "failed"
         : vSt === "predictive" || cSt === "predictive"
           ? "predictive"
           : "ok";
     }
-    psus.push({ index: i + 1, voltage, current, status });
+    psus.push({ index: at + first, voltage, current, status, sensors: [v.name, c.name] });
   }
   return psus;
 }

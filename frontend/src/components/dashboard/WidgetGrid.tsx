@@ -1,12 +1,13 @@
-import { useCallback, useRef, useState, useEffect } from "react";
+import { useCallback, useMemo, useRef, useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { ResponsiveGridLayout } from "react-grid-layout";
+import { GridLayout } from "react-grid-layout";
 import "react-grid-layout/css/styles.css";
 import { useLayoutStore, type WidgetLayout } from "@/stores/layout-store";
 import { useServerStore, type Server } from "@/stores/server-store";
 import { useModuleStore } from "@/stores/module-store";
 import { useEditModeStore } from "@/stores/edit-mode-store";
-import { ALL_SERVERS_WIDGET_IDS, useWidgetRender, getWidgetTitle } from "@/modules/registry";
+import { ALL_SERVERS_WIDGET_IDS, useWidgetRender, getWidgetTitle, phoneRows, type ConfigChange } from "@/modules/registry";
+import { CELLS_FROM, COLUMNS, columnOf, freePlace, GAP, placeAt, resizeAt, ROW, showWidget, span, withoutGaps } from "@/components/dashboard/gridPlaces";
 import { ErrorBoundary, WidgetErrorFallback } from "@/components/ErrorBoundary";
 import { AnchoredMenu } from "@/components/common/AnchoredMenu";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
@@ -14,19 +15,44 @@ import { Check, ChevronDown, X } from "lucide-react";
 import { put } from "@/api/client";
 import { cn, HEADER_ICON_BUTTON } from "@/lib/utils";
 
-export function WidgetGrid() {
+/** What the store has now, and not what was last drawn: that can have a widget still in the air. */
+const save = () =>
+  put("/api/dashboard/layout", { layout: useLayoutStore.getState().layout }).catch(() => {});
+
+/** A widget on its way here from the "Add widget" panel. */
+export interface DraggedWidget {
+  widget: WidgetLayout;
+  /** The point it is held by, from 0 to 1 of its width and height. */
+  held: { x: number; y: number };
+}
+
+export function WidgetGrid({ adding = false, dragged = null, onDropped }: {
+  /** The "Add widget" panel is open: leave room for one more row. */
+  adding?: boolean;
+  dragged?: DraggedWidget | null;
+  onDropped?: () => void;
+}) {
   const { t } = useTranslation();
-  const { layout, removeWidget, updateLayout, setWidgetServer, updateWidgetConfig } = useLayoutStore();
+  const { layout: saved, setLayout, updateLayout, setWidgetServer, updateWidgetConfig } = useLayoutStore();
   const contextServerId = useServerStore((s) => s.contextServerId);
   const servers = useServerStore((s) => s.servers);
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1000);
   const showIdentity = servers.length > 1;
+  // Where the dragged widget would go now. The saved layout stays as it is until the drop.
+  const [target, setTarget] = useState<{ x: number; y: number } | null>(null);
+  useEffect(() => setTarget(null), [dragged]);
+  const layout = useMemo(
+    () => (dragged && target ? placeAt(saved, { ...dragged.widget, ...target }) : saved),
+    [saved, dragged, target]
+  );
   const editMode = useEditModeStore((s) => s.editMode);
   const setEditMode = useEditModeStore((s) => s.setEditMode);
   // Below md: (< 768px) the grid stacks to a single column and resize is disabled;
   // a 600ms long-press on a widget body enters edit mode (Wave 7 — 04-W7-01).
   const isMobile = useMediaQuery("(max-width: 767px)");
+  // Too narrow for the columns: one widget under the other, and nothing to move.
+  const narrow = width < CELLS_FROM;
 
   // Hydrate the module-enabled map once on mount so useWidgetRender can gate
   // disabled-module widgets (MOD-01 D-14). Done here, not in Dashboard.tsx.
@@ -46,46 +72,52 @@ export function WidgetGrid() {
   }, []);
 
   const handleRemove = useCallback((id: string) => {
-    removeWidget(id);
-    const newLayout = layout.filter((w) => w.i !== id);
-    put("/api/dashboard/layout", { layout: newLayout }).catch(() => {});
-  }, [layout, removeWidget]);
+    setLayout(withoutGaps(useLayoutStore.getState().layout.filter((w) => w.i !== id)));
+    void save();
+  }, [setLayout]);
 
-  const handleConfigChange = useCallback((id: string, config: Record<string, unknown>) => {
+  const handleConfigChange = useCallback((id: string, ...[config, size]: Parameters<ConfigChange>) => {
     updateWidgetConfig(id, config);
-    const merged = layout.map((w) =>
-      w.i === id ? { ...w, config: { ...(w.config ?? {}), ...config } } : w
-    );
-    put("/api/dashboard/layout", { layout: merged }).catch(() => {});
-  }, [layout, updateWidgetConfig]);
+    if (size) setLayout(resizeAt(useLayoutStore.getState().layout, id, size));
+    void save();
+  }, [updateWidgetConfig, setLayout]);
 
-  const handleLayoutChange = useCallback((newLayout: readonly any[]) => {
-    // Only the canonical desktop (lg) layout is persisted. Below the lg breakpoint the grid
-    // shows a generated single-column stack (view-only); persisting that would overwrite the
-    // user's saved arrangement, which is exactly the "resize scrambles everything" bug.
-    if (width < 1024) return;
-    const updates = newLayout.map((l: any) => ({
-      i: l.i,
-      x: l.x,
-      y: l.y,
-      w: l.w,
-      h: l.h,
-    }));
-    updateLayout(updates);
-    const merged = layout.map((item) => {
-      const u = updates.find((up: any) => up.i === item.i);
-      return u ? { ...item, ...u } : item;
-    });
-    put("/api/dashboard/layout", { layout: merged }).catch(() => {});
-  }, [layout, updateLayout, width]);
+  /** A widget was moved or resized by hand. What the grid reports on its own is not kept. */
+  const handleMove = useCallback((moved: readonly { i: string; x: number; y: number; w: number; h: number }[]) => {
+    updateLayout(moved.map(({ i, x, y, w, h }) => ({ i, x, y, w, h })));
+    void save();
+  }, [updateLayout]);
+
+  function onDragOver(e: React.DragEvent<HTMLDivElement>) {
+    if (!dragged) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (narrow) return;
+    const { widget: { w, h }, held } = dragged;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const column = columnOf(width);
+    const left = e.clientX - rect.left - held.x * span(w, column);
+    const top = e.clientY - rect.top - held.y * span(h, ROW);
+    const x = Math.min(COLUMNS - w, Math.max(0, Math.round(left / (column + GAP))));
+    const y = Math.max(0, Math.round(top / (ROW + GAP)));
+    if (target?.x !== x || target.y !== y) setTarget({ x, y });
+  }
+
+  function onDrop(e: React.DragEvent<HTMLDivElement>) {
+    if (!dragged) return;
+    e.preventDefault();
+    const next = target ? layout : placeAt(saved, { ...dragged.widget, ...freePlace(saved, dragged.widget) });
+    setLayout(next);
+    void save();
+    // Not where it was dropped: one under the other, the new ones come last.
+    if (!target) showWidget(dragged.widget.i);
+    onDropped?.();
+  }
 
   const handleSwitchServer = useCallback((itemId: string, newServerId: string) => {
     setWidgetServer(itemId, newServerId);
-    const merged = layout.map((w) =>
-      w.i === itemId ? { ...w, server_id: newServerId } : w
-    );
-    put("/api/dashboard/layout", { layout: merged }).catch(() => {});
-  }, [layout, setWidgetServer]);
+    void save();
+  }, [setWidgetServer]);
 
   if (!contextServerId) {
     return (
@@ -107,38 +139,59 @@ export function WidgetGrid() {
 
   // Narrow-screen layout: a predictable single-column stack in reading order (top-to-bottom,
   // then left-to-right). Avoids react-grid-layout's auto-generated reflow,
-  // which left gaps/overlaps ("sminchiato"). View-only — never persisted (see handleLayoutChange).
+  // which left gaps and overlaps. Only to look at: it is never saved.
   let stackY = 0;
   const stackedLayout = [...layout]
     .sort((a, b) => a.y - b.y || a.x - b.x)
     .map((item) => {
-      // One row more for the power controls: their buttons are finger-sized on a phone.
-      const h = item.widget_id === "power-controls" ? item.h + 1 : item.h;
+      const h = phoneRows(item, width);
       const l = { i: item.i, x: 0, y: stackY, w: 1, h, minW: 1, minH: 1 };
       stackY += h;
       return l;
     });
 
   return (
-    <div ref={containerRef}>
-      <ResponsiveGridLayout
+    <div
+      ref={containerRef}
+      // Both have to accept it, or a quick release over a new element is lost.
+      onDragEnter={onDragOver}
+      onDragOver={onDragOver}
+      onDragLeave={(e) => {
+        const { left, right, top, bottom } = e.currentTarget.getBoundingClientRect();
+        const out = e.relatedTarget
+          ? !e.currentTarget.contains(e.relatedTarget as Node)
+          : // Safari does not say where it goes.
+            e.clientX <= left || e.clientX >= right || e.clientY <= top || e.clientY >= bottom;
+        if (out) setTarget(null);
+      }}
+      onDrop={onDrop}
+      className={cn(
+        "flex-1 rounded-lg",
+        adding && "md:pb-34",
+        (dragged || (adding && layout.length === 0)) &&
+          "outline-2 outline-offset-4 outline-dashed outline-primary/50"
+      )}
+    >
+      {/* Not ResponsiveGridLayout: when the heights change together with the number of columns, it
+          goes back and forth between the two layouts for ever. */}
+      <GridLayout
         className="react-grid-layout"
         width={width}
-        layouts={{ lg: gridLayout, md: gridLayout, sm: stackedLayout, xs: stackedLayout, xxs: stackedLayout }}
-        breakpoints={{ lg: 1024, md: 768, sm: 414, xs: 375, xxs: 320 }}
-        cols={{ lg: 6, md: 6, sm: 1, xs: 1, xxs: 1 }}
-        rowHeight={120}
-        margin={[16, 16] as const}
-        containerPadding={[0, 0] as const}
-        dragConfig={{ enabled: editMode, handle: ".widget-drag-handle" }}
-        resizeConfig={{ enabled: !isMobile && editMode }}
-        onLayoutChange={handleLayoutChange}
+        layout={narrow ? stackedLayout : gridLayout}
+        gridConfig={{ cols: narrow ? 1 : COLUMNS, rowHeight: ROW, margin: [GAP, GAP], containerPadding: [0, 0] }}
+        // The buttons of the title bar are not a handle: with a finger they would not be pressed.
+        dragConfig={{ enabled: editMode && !narrow, handle: ".widget-drag-handle", cancel: "button" }}
+        resizeConfig={{ enabled: editMode && !narrow }}
+        onDragStop={handleMove}
+        onResizeStop={handleMove}
       >
         {layout.map((item) => {
+          if (item.i === dragged?.widget.i)
+            return <div key={item.i} className="rounded-lg border-2 border-dashed border-primary bg-primary/15" />;
           const widgetServerId = item.server_id || contextServerId;
           const widgetServer = servers.find((s) => s.id === widgetServerId);
           return (
-            <div key={item.i}>
+            <div key={item.i} id={`widget-${item.i}`}>
               <WidgetCard
                 item={item}
                 contextServerId={contextServerId}
@@ -147,6 +200,7 @@ export function WidgetGrid() {
                   showIdentity && !ALL_SERVERS_WIDGET_IDS.has(item.widget_id) ? widgetServer : undefined
                 }
                 editMode={editMode}
+                movable={editMode && !narrow}
                 isMobile={isMobile}
                 onLongPress={() => setEditMode(true)}
                 onRemove={handleRemove}
@@ -156,7 +210,7 @@ export function WidgetGrid() {
             </div>
           );
         })}
-      </ResponsiveGridLayout>
+      </GridLayout>
     </div>
   );
 }
@@ -172,6 +226,7 @@ function WidgetCard({
   servers,
   accentServer,
   editMode,
+  movable,
   isMobile,
   onLongPress,
   onRemove,
@@ -183,17 +238,18 @@ function WidgetCard({
   servers: Server[];
   accentServer: Server | undefined;
   editMode: boolean;
+  movable: boolean;
   isMobile: boolean;
   onLongPress: () => void;
   onRemove: (id: string) => void;
-  onConfigChange: (id: string, config: Record<string, unknown>) => void;
+  onConfigChange: (id: string, ...change: Parameters<ConfigChange>) => void;
   onSwitchServer: (itemId: string, serverId: string) => void;
 }) {
   const { t } = useTranslation();
   const { body, headerActions } = useWidgetRender(
     item,
     contextServerId,
-    (config) => onConfigChange(item.i, config)
+    (...change) => onConfigChange(item.i, ...change)
   );
   const title = getWidgetTitle(item, t);
   const [serverMenuOpen, setServerMenuOpen] = useState(false);
@@ -243,11 +299,10 @@ function WidgetCard({
           // reads as a third layer above the card body, so the title row is a real
           // header instead of dissolving into the tile.
           "widget-drag-handle flex h-9 items-center justify-between gap-2 border-b border-border bg-muted/40 pl-3 pr-1.5",
-          editMode ? "cursor-grab active:cursor-grabbing" : "cursor-default"
+          movable ? "cursor-grab active:cursor-grabbing" : "cursor-default"
         )}
-        // touch-action: none ONLY on the handle, ONLY in edit mode (RESEARCH Pitfall 6).
-        // Outside edit mode the user must be able to scroll the page past the header.
-        style={editMode ? { touchAction: "none" } : undefined}
+        // Only where it is a handle: anywhere else a finger on the header scrolls the page.
+        style={movable ? { touchAction: "none" } : undefined}
       >
         <span
           title={title}

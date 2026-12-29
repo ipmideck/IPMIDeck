@@ -100,9 +100,10 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
 - **The command palette's actions do something.** In Ctrl+K, power on, power off, power cycle and
   the built-in fan profiles now act on the current server, whose name is shown. Power off is a
   clean shutdown, and it and the power cycle ask first.
-- **The dashboard shows voltages over time, recent events and all servers.** Voltages has a chart
-  view, one line per voltage. Two new widgets list the latest log entries, and every server with
-  its state, hottest temperature and power draw. A dashboard you arranged stays as it is.
+- **The dashboard shows the inside of a server, voltages, events and all servers.** Inside, every
+  processor, fan and power supply has its reading and the colour of its state, and the air moves
+  with the fans. New widgets are dragged from a panel that shows them live. A dashboard you
+  arranged stays as it is.
 - **A new Servers page shows and controls every server, also in a 3D rack.** Act on several at once,
   with a clean or forced shutdown. In the rack, full screen if you like, open a server to look
   inside, group its fans, put its bezel on. 25 models from Dell, HPE, IBM and Supermicro are
@@ -137,9 +138,9 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
   is writing, or on a server just added, stays. The BMC gets the fans back when you delete a
   server, change its address or vendor, or close the IPMIDeck window. A safety limit above 105 °C
   is refused.
-- **Open tabs keep working after an upgrade.** The page is now always revalidated, so a browser
-  no longer keeps an old copy that asks for files the new version removed ("Failed to fetch
-  dynamically imported module"); a tab that still hits one reloads itself once.
+- **An upgrade or a failed load no longer breaks an open page.** An open tab gets the new version
+  instead of "Failed to fetch dynamically imported module", and a dashboard that did not load can
+  no longer be overwritten by the one widget you add to it.
 - **Bad input gets a clear error instead of HTTP 500.** Over-long passwords, malformed durations,
   malformed `Origin` or `Referer` headers and undecryptable stored credentials now produce a
   readable message.

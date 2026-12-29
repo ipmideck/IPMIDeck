@@ -1,331 +1,352 @@
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Drawer } from "vaul";
-import { get, put, del } from "@/api/client";
+import { Plus, RotateCcw, X } from "lucide-react";
+import { toast } from "sonner";
+import { del, get, put } from "@/api/client";
+import { InlineConfirm } from "@/components/common/InlineConfirm";
+import { Modal } from "@/components/common/Modal";
+import { columnOf, freePlace, ROW, showWidget, span } from "@/components/dashboard/gridPlaces";
+import type { DraggedWidget } from "@/components/dashboard/WidgetGrid";
+import { ErrorBoundary, WidgetErrorFallback } from "@/components/ErrorBoundary";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { cn } from "@/lib/utils";
+import { getWidgetTitle, phoneRows, renderWidget, WIDGET_GROUPS } from "@/modules/registry";
+import { useBackendOnline } from "@/stores/connection-store";
 import { useLayoutStore, type WidgetLayout } from "@/stores/layout-store";
 import { useServerStore } from "@/stores/server-store";
-import { useBackendOnline } from "@/stores/connection-store";
-import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { SUPPORTED_WIDGET_IDS, WIDGET_ICON, WIDGET_VIEWS } from "@/modules/registry";
-import { moduleName, widgetName } from "@/lib/moduleNames";
-import { cn } from "@/lib/utils";
-import { InlineConfirm } from "@/components/common/InlineConfirm";
-import { X, LayoutGrid, RotateCcw } from "lucide-react";
-import { toast } from "sonner";
 
+/** What the backend says of a widget; a module that is off sends none of its own. */
 interface CatalogWidget {
   widget_id: string;
-  name: string;
-  description: string;
   module_id: string;
-  module_name: string;
   default_w: number;
   default_h: number;
-  config_schema?: Record<string, unknown>;
 }
 
-interface WidgetCatalogProps {
-  open: boolean;
+interface Offer {
+  item: WidgetLayout;
+  title: string;
+  description: string;
+}
+
+/** Nothing inside can be pressed or reached with the keyboard: some widgets turn servers off. */
+const INERT = { inert: "" } as React.HTMLAttributes<HTMLDivElement>;
+
+/** The title band of a card. */
+const BAND = 36;
+/** Room for a preview in the panel, and the column of a common dashboard to draw it in. */
+const PREVIEW_HEIGHT = 208;
+const COLUMN = columnOf(1200);
+
+/** The widgets to add, live: a panel under the dashboard to drag them from, a window on a phone. */
+export function WidgetCatalog({ onClose, onDrag }: {
   onClose: () => void;
-}
-
-export function WidgetCatalog({ open, onClose }: WidgetCatalogProps) {
+  /** A widget left the panel, or its trip ended. */
+  onDrag: (dragged: DraggedWidget | null) => void;
+}) {
   const { t } = useTranslation();
-  const [widgets, setWidgets] = useState<CatalogWidget[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [selectedServer, setSelectedServer] = useState<string>("");
-  const [confirmingReset, setConfirmingReset] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  // When set, the catalog renders an inline view picker for this multi-view
-  // widget instead of immediately adding it on click. Cleared on close,
-  // selection, or a second click on the same widget.
-  const [pickingFor, setPickingFor] = useState<CatalogWidget | null>(null);
-  const addWidget = useLayoutStore((s) => s.addWidget);
-  const setLayout = useLayoutStore((s) => s.setLayout);
-  const layout = useLayoutStore((s) => s.layout);
+  const isMobile = useMediaQuery("(max-width: 767px)");
+  const { layout, addWidget, setLayout } = useLayoutStore();
   const servers = useServerStore((s) => s.servers);
   const contextServerId = useServerStore((s) => s.contextServerId);
   const online = useBackendOnline();
-  // Below md: the catalog opens as a full-screen vaul bottom sheet (Wave 7 — 04-W7-01).
-  const isMobile = useMediaQuery("(max-width: 767px)");
+  const [widgets, setWidgets] = useState<CatalogWidget[] | null>(null);
+  const [chosenServer, setChosenServer] = useState<string | null>(null);
+  const [chosenGroup, setChosenGroup] = useState<string | null>(null);
+  /** For screen readers: the others see it light up on the dashboard. */
+  const [added, setAdded] = useState("");
+  const [resetting, setResetting] = useState<"asking" | "running" | null>(null);
+  const serverId = chosenServer ?? contextServerId;
 
   useEffect(() => {
-    if (!open) {
-      setConfirmingReset(false); // never reopen mid-confirmation
-      setPickingFor(null); // never reopen mid-view-pick
-      return;
-    }
-    setLoading(true);
-    setSelectedServer(contextServerId || "");
     get<{ widgets: CatalogWidget[] }>("/api/dashboard/widgets")
-      .then((data) =>
-        setWidgets(
-          (data.widgets || []).filter((w) => SUPPORTED_WIDGET_IDS.has(w.widget_id))
-        )
-      )
-      .catch(() => setWidgets([]))
-      .finally(() => setLoading(false));
-  }, [open, contextServerId]);
+      .then((data) => setWidgets(data.widgets ?? []))
+      .catch(() => setWidgets([]));
+  }, []);
 
-  // Escape closes the desktop drawer too; the phone sheet already does it by itself.
-  useEffect(() => {
-    if (!open || isMobile) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, isMobile, onClose]);
+  const groups = WIDGET_GROUPS.map(({ nameKey, offers }) => ({
+    nameKey,
+    offers: offers.flatMap(({ id, config, descKey, size }): Offer[] => {
+      const widget = widgets?.find((w) => w.widget_id === id);
+      if (!widget) return [];
+      const item: WidgetLayout = {
+        i: [id, ...Object.values(config ?? {})].join("-"),
+        widget_id: id,
+        module_id: widget.module_id,
+        server_id: serverId ?? undefined,
+        x: 0,
+        y: 0,
+        w: size?.w ?? widget.default_w,
+        h: size?.h ?? widget.default_h,
+        config,
+      };
+      return [{ item, title: getWidgetTitle(item, t), description: t(descKey ?? `widget.catalog.${id}`) }];
+    }),
+  })).filter(({ offers }) => offers.length > 0);
+  const group = groups.find(({ nameKey }) => nameKey === chosenGroup) ?? groups[0];
 
-  function handleAddWithView(widget: CatalogWidget, configPatch?: Record<string, unknown>) {
-    const id = `${widget.widget_id}-${Date.now()}`;
-    const newWidget: WidgetLayout = {
-      i: id,
-      widget_id: widget.widget_id,
-      module_id: widget.module_id,
-      server_id: selectedServer || contextServerId || undefined,
-      x: 0,
-      y: Infinity,
-      w: widget.default_w,
-      h: widget.default_h,
-      config: configPatch && Object.keys(configPatch).length > 0 ? configPatch : undefined,
-    };
-    addWidget(newWidget);
+  const placed = (item: WidgetLayout) => ({ ...item, i: `${item.widget_id}-${Date.now()}` });
 
-    // Save layout
-    const updatedLayout = [...layout, newWidget];
-    put("/api/dashboard/layout", { layout: updatedLayout }).catch(() => {});
-
-    toast.success(t("widget.added"));
-    setPickingFor(null);
-    onClose();
+  function add(item: WidgetLayout) {
+    const widget = { ...placed(item), ...freePlace(layout, item) };
+    addWidget(widget);
+    put("/api/dashboard/layout", { layout: [...layout, widget] }).catch(() => {});
+    if (isMobile) {
+      toast.success(t("widget.added"));
+      onClose();
+    } else setAdded(`${t("widget.added")}: ${getWidgetTitle(item, t)}`);
+    showWidget(widget.i);
   }
 
-  function handleAdd(widget: CatalogWidget) {
-    handleAddWithView(widget); // no view = no config.view written (single-view widgets)
-  }
-
-  function onClickWidget(widget: CatalogWidget) {
-    const views = WIDGET_VIEWS[widget.widget_id];
-    if (!views || views.length <= 1) {
-      handleAdd(widget); // immediate add (existing behavior)
-      return;
-    }
-    // Multi-view widget — toggle the inline picker for this card
-    setPickingFor((cur) => (cur?.widget_id === widget.widget_id ? null : widget));
-  }
-
-  async function handleReset() {
-    setResetting(true);
+  async function reset() {
+    setResetting("running");
     try {
-      // Backend DELETE clears the saved layout and returns the default set.
-      const res = await del<{ success: boolean; layout: WidgetLayout[] }>("/api/dashboard/layout");
+      // The answer is the default set.
+      const res = await del<{ layout: WidgetLayout[] }>("/api/dashboard/layout");
       setLayout(res.layout || []);
       toast.success(t("widget.resetLayoutDone"));
-      setConfirmingReset(false);
       onClose();
     } catch {
       toast.error(t("widget.resetLayoutFailed"));
-    } finally {
-      setResetting(false);
+      setResetting(null);
     }
   }
 
-  // Group by module
-  const grouped = widgets.reduce<Record<string, CatalogWidget[]>>(
-    (acc, w) => {
-      const key = w.module_name || w.module_id;
-      if (!acc[key]) acc[key] = [];
-      acc[key].push(w);
-      return acc;
-    },
-    {}
-  );
-
-  // Catalog header chrome — title + close + reset-layout confirm + server picker.
-  const headerInner = (
-    <>
-      <div className="flex items-center justify-between">
-            <h2 id="widget-catalog-title" className="text-base font-semibold">{t("widget.catalogTitle")}</h2>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t("common.close")}
-              className="-mr-1 inline-flex min-h-(--control-min) min-w-(--control-min) items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground md:min-h-8 md:min-w-8"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-
-          {/* Reset layout — at the top of the menu, with a confirm CTA before destroying the layout */}
-          {!confirmingReset ? (
-            <button
-              onClick={() => setConfirmingReset(true)}
-              disabled={!online}
-              title={!online ? t("header.backendDisconnected") : undefined}
-              className="mt-3 flex w-full items-center min-h-(--control-min) justify-center gap-1.5 rounded-md border border-border px-3 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors md:min-h-9 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              {t("widget.resetLayout")}
-            </button>
-          ) : (
-            <InlineConfirm
-              className="mt-3"
-              confirmLabel={resetting ? t("widget.resetting") : t("widget.reset")}
-              onConfirm={() => void handleReset()}
-              onCancel={() => setConfirmingReset(false)}
-              disabled={resetting || !online}
-            >
-              {t("widget.resetLayoutConfirm")}
-            </InlineConfirm>
-          )}
-
-          {servers.length > 1 && (
-            <select
-              aria-label={t("widget.assignToServer")}
-              value={selectedServer || contextServerId || ""}
-              onChange={(e) => setSelectedServer(e.target.value)}
-              className="mt-3 min-h-(--control-min) w-full rounded-md border border-border bg-background px-3 text-sm md:min-h-9"
-            >
-              {servers.map((server) => (
-                <option key={server.id} value={server.id}>
-                  {server.name}
-                </option>
-              ))}
-            </select>
-          )}
-    </>
-  );
-
-  // Catalog body — loading spinner / empty state / grouped widget cards.
-  const contentInner = (
-    <>
-          {loading && (
-            <div className="flex items-center justify-center py-12">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
-            </div>
-          )}
-
-          {!loading && widgets.length === 0 && (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              {t("widget.noWidgets")}
-            </p>
-          )}
-
-          {!loading &&
-            Object.entries(grouped).map(([groupName, moduleWidgets]) => (
-              <div key={groupName} className="mb-5">
-                <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
-                  {moduleName(t, moduleWidgets[0].module_id, groupName)}
-                </h3>
-                <div className="space-y-2">
-                  {moduleWidgets.map((w) => {
-                    const views = WIDGET_VIEWS[w.widget_id];
-                    const isPicking = pickingFor?.widget_id === w.widget_id;
-                    const WidgetIcon = WIDGET_ICON[w.widget_id] ?? LayoutGrid;
-                    return (
-                      <div key={w.widget_id}>
-                        <button
-                          type="button"
-                          onClick={() => onClickWidget(w)}
-                          aria-expanded={views && views.length > 1 ? isPicking : undefined}
-                          disabled={!online}
-                          title={!online ? t("header.backendDisconnected") : undefined}
-                          className={cn(
-                            "flex w-full items-start gap-3 rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                            isPicking
-                              ? "border-primary bg-primary/5"
-                              : "border-border hover:bg-muted/50"
-                          )}
-                        >
-                          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted">
-                            <WidgetIcon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-sm font-medium leading-tight">
-                              {widgetName(t, w.widget_id, w.name)}
-                            </p>
-                            <p className="mt-0.5 text-xs text-muted-foreground">
-                              {t(`widget.catalog.${w.widget_id}`, { defaultValue: w.description })}
-                            </p>
-                          </div>
-                        </button>
-                        {isPicking && views && (
-                          <div className="mt-2 rounded-md border border-border bg-muted/30 p-2">
-                            <p className="mb-2 text-xs font-medium text-muted-foreground">
-                              {t("widget.chooseView")}
-                            </p>
-                            <div className="grid grid-cols-2 gap-2">
-                              {views.map((opt) => {
-                                const Icon = opt.icon;
-                                return (
-                                  <button
-                                    key={opt.value}
-                                    onClick={() =>
-                                      handleAddWithView(w, opt.config ?? { view: opt.value })
-                                    }
-                                    className="flex flex-col items-start gap-1 rounded-md border border-border bg-card p-2 text-left hover:bg-muted/50 transition-colors"
-                                  >
-                                    <div className="flex items-center gap-1.5">
-                                      {Icon && <Icon className="h-3.5 w-3.5 text-muted-foreground" />}
-                                      <span className="text-xs font-semibold">{t(opt.labelKey)}</span>
-                                    </div>
-                                    <span className="text-2xs leading-snug text-muted-foreground">
-                                      {t(opt.descKey)}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-    </>
-  );
-
-  // Mobile (< md): full-screen vaul bottom sheet with swipe-to-dismiss.
-  if (isMobile) {
-    return (
-      <Drawer.Root open={open} onOpenChange={(v) => !v && onClose()}>
-        <Drawer.Portal>
-          <Drawer.Overlay className="fixed inset-0 z-40 bg-black/40" />
-          <Drawer.Content aria-describedby={undefined} className="fixed bottom-0 inset-x-0 z-50 flex max-h-[90vh] flex-col rounded-t-2xl border-t border-border bg-card outline-none">
-            <Drawer.Title className="sr-only">{t("widget.catalogTitle")}</Drawer.Title>
-            {/* Grab handle */}
-            <div className="mx-auto mt-3 h-1.5 w-12 shrink-0 rounded-full bg-muted-foreground/30" />
-            <div className="shrink-0 border-b border-border px-4 py-3">{headerInner}</div>
-            <div className="flex-1 overflow-auto p-4">{contentInner}</div>
-          </Drawer.Content>
-        </Drawer.Portal>
-      </Drawer.Root>
-    );
-  }
-
-  // Desktop (>= md): existing right-side slide-in drawer.
-  return (
-    <>
-      {/* Backdrop */}
-      {open && <div className="fixed inset-0 z-40 bg-black/40" onClick={onClose} />}
-
-      {/* Panel */}
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="widget-catalog-title"
-        className={cn(
-          // invisible while closed: off screen alone would leave its buttons in the tab order.
-          "fixed right-0 top-0 z-50 flex h-full w-96 max-w-full flex-col border-l border-border bg-card shadow-xl transition-[transform,visibility] duration-200",
-          open ? "translate-x-0" : "invisible translate-x-full"
-        )}
+  const serverChoice = servers.length > 1 && (
+    <label className="flex min-w-0 items-center gap-2 text-sm">
+      <span className="shrink-0 text-muted-foreground">{t("widget.serversName")}</span>
+      <select
+        value={serverId ?? ""}
+        onChange={(e) => setChosenServer(e.target.value)}
+        className="min-h-(--control-min) min-w-0 max-w-56 rounded-md border border-border bg-background px-3 text-sm font-medium md:min-h-8"
       >
-        <div className="border-b border-border px-4 py-3">{headerInner}</div>
-        <div className="flex-1 overflow-auto p-4">{contentInner}</div>
+        {servers.map((server) => (
+          <option key={server.id} value={server.id}>
+            {server.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  const resetButton = (
+    <button
+      type="button"
+      onClick={() => setResetting("asking")}
+      disabled={!online || resetting !== null}
+      title={online ? undefined : t("header.backendDisconnected")}
+      className="flex min-h-(--control-min) shrink-0 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8"
+    >
+      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+      {t("widget.resetLayout")}
+    </button>
+  );
+  const resetQuestion = (
+    <InlineConfirm
+      confirmLabel={t(resetting === "running" ? "widget.resetting" : "widget.reset")}
+      onConfirm={() => void reset()}
+      onCancel={() => setResetting(null)}
+      disabled={resetting === "running" || !online}
+    >
+      {t("widget.resetLayoutConfirm")}
+    </InlineConfirm>
+  );
+  const nothing =
+    widgets === null ? (
+      <div className="flex flex-1 items-center justify-center py-12">
+        <div className="h-5 w-5 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
       </div>
-    </>
+    ) : !serverId || !group ? (
+      <p className="flex-1 py-12 text-center text-sm text-muted-foreground">
+        {t(serverId ? "widget.noWidgets" : "widget.noServerConfigured")}
+      </p>
+    ) : null;
+
+  const card = (offer: Offer, scale: number) => (
+    <OfferCard
+      key={`${offer.item.i}-${serverId}`}
+      offer={offer}
+      serverId={serverId!}
+      scale={scale}
+      disabled={!online}
+      onAdd={() => add(offer.item)}
+      onDrag={isMobile ? undefined : (held) => onDrag(held && { widget: placed(offer.item), held })}
+    />
+  );
+
+  if (isMobile)
+    return (
+      <Modal open onClose={onClose} title={t("widget.catalogTitle")}>
+        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto border-t border-border bg-background p-4">
+          {serverChoice}
+          {nothing ??
+            groups.map(({ nameKey, offers }) => (
+              <section key={nameKey}>
+                <h3 className="mb-2 text-base font-semibold">{t(nameKey)}</h3>
+                <ul className="flex flex-col gap-3">{offers.map((offer) => card(offer, 1))}</ul>
+              </section>
+            ))}
+          {resetting ? resetQuestion : resetButton}
+        </div>
+      </Modal>
+    );
+
+  return (
+    <Panel title={t("widget.catalogTitle")} hint={t("widget.dragHint")} onClose={onClose} tools={<>{serverChoice}{resetButton}</>}>
+      <p role="status" className="sr-only">{added}</p>
+      {resetting ? (
+        <div className="flex-1 p-4">
+          <div className="max-w-2xl">{resetQuestion}</div>
+        </div>
+      ) : (
+        nothing ?? (
+          <>
+            <div className="flex w-40 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border p-2">
+              {groups.map(({ nameKey }) => (
+                <button
+                  key={nameKey}
+                  type="button"
+                  aria-pressed={nameKey === group.nameKey}
+                  onClick={() => setChosenGroup(nameKey)}
+                  className={cn(
+                    "min-h-9 shrink-0 rounded-md px-3 text-left text-sm font-medium transition-colors",
+                    nameKey === group.nameKey
+                      ? "bg-primary/15 text-foreground"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  )}
+                >
+                  {t(nameKey)}
+                </button>
+              ))}
+            </div>
+            <ul
+              key={group.nameKey}
+              // A mouse wheel only goes up and down.
+              onWheel={(e) => {
+                if (!e.shiftKey) e.currentTarget.scrollLeft += e.deltaY;
+              }}
+              className="flex min-w-0 flex-1 items-start gap-3 overflow-auto bg-background p-3"
+            >
+              {group.offers.map((offer) => card(offer, Math.min(0.75, PREVIEW_HEIGHT / (span(offer.item.h, ROW) - BAND))))}
+            </ul>
+          </>
+        )
+      )}
+    </Panel>
+  );
+}
+
+/** Under the page and not over it: the dashboard stays in sight and in use. */
+function Panel({ title, hint, tools, onClose, children }: {
+  title: string;
+  hint: string;
+  tools: React.ReactNode;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  const ref = useRef<HTMLElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+
+  useEffect(() => {
+    ref.current?.focus({ preventScroll: true });
+    function onKey(e: KeyboardEvent) {
+      // A window or a menu over the page closes first.
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector('[role="dialog"], [role="menu"]')) close.current();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  return (
+    <section
+      ref={ref}
+      tabIndex={-1}
+      aria-label={title}
+      className="flex h-84 max-h-[60dvh] shrink-0 flex-col border-t border-border bg-card shadow-[0_-8px_24px_rgb(0_0_0/0.18)] outline-none"
+    >
+      <header className="flex h-11 shrink-0 items-center gap-3 border-b border-border pl-4 pr-2">
+        <h2 className="shrink-0 text-sm font-semibold">{title}</h2>
+        <p className="min-w-0 truncate text-sm text-muted-foreground">{hint}</p>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {tools}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+      <div className="flex min-h-0 flex-1">{children}</div>
+    </section>
+  );
+}
+
+function OfferCard({ offer: { item, title, description }, serverId, scale, disabled, onAdd, onDrag }: {
+  offer: Offer;
+  serverId: string;
+  /** 1 fills the width there is, less draws the widget as on the dashboard and shrinks it. */
+  scale: number;
+  disabled: boolean;
+  onAdd: () => void;
+  /** Where it is held, then null at the end. Without it the card cannot be dragged. */
+  onDrag?: (held: DraggedWidget["held"] | null) => void;
+}) {
+  const { t } = useTranslation();
+  const whole = scale === 1;
+  const width = span(item.w, COLUMN);
+  const height = span(whole ? phoneRows(item) : item.h, ROW) - BAND;
+
+  return (
+    <li
+      draggable={!!onDrag && !disabled}
+      onDragStart={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        e.dataTransfer.effectAllowed = "copy";
+        // Firefox starts no drag without something to carry.
+        e.dataTransfer.setData("text/plain", title);
+        onDrag?.({ x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height });
+      }}
+      onDragEnd={() => onDrag?.(null)}
+      // The button below does the same for the keyboard.
+      onClick={() => !disabled && onAdd()}
+      title={disabled ? t("header.backendDisconnected") : description}
+      className={cn(
+        "group shrink-0 select-none overflow-hidden rounded-lg border border-border bg-card shadow-sm transition-[border-color,box-shadow]",
+        disabled
+          ? "cursor-not-allowed opacity-60"
+          : cn("hover:border-primary hover:shadow-md", onDrag ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"),
+        !whole && "min-w-44"
+      )}
+    >
+      <div className="flex h-9 items-center justify-between gap-2 border-b border-border bg-muted/40 pl-3 pr-1.5">
+        <span className="min-w-0 truncate text-xs font-semibold text-foreground/90">{title}</span>
+        <button
+          type="button"
+          disabled={disabled}
+          aria-label={`${t("common.add")}: ${title}. ${description}`}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors group-hover:border-primary group-hover:bg-primary group-hover:text-primary-foreground disabled:cursor-not-allowed"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+      <div
+        {...INERT}
+        className="pointer-events-none mx-auto overflow-hidden"
+        style={whole ? { height } : { width: width * scale, height: height * scale }}
+      >
+        <div
+          className="@container h-full origin-top-left p-3"
+          style={whole ? undefined : { width, height, transform: `scale(${scale})` }}
+        >
+          <ErrorBoundary renderFallback={(err) => <WidgetErrorFallback error={err} />}>
+            {renderWidget(item, serverId).body}
+          </ErrorBoundary>
+        </div>
+      </div>
+    </li>
   );
 }

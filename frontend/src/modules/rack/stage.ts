@@ -71,8 +71,8 @@ interface Box {
 const RAD = Math.PI / 180;
 const HALF = 222;
 /** What sticks out of the body of a server: ears and handles at the front, levers at the back. */
-const FRONT = 26;
-const BACK = 34;
+export const FRONT = 26;
+export const BACK = 34;
 /** From one cabinet to the next. */
 const COLUMN = 720;
 /** Out of the rack, and far enough for the cabinet to be out of the picture. */
@@ -113,7 +113,7 @@ const frames = new Map<number, Frame>();
 
 let lastPause = 0;
 /** Gives the page a turn whenever building has kept it busy for a while. */
-function pause(): Promise<void> | null {
+export function pause(): Promise<void> | null {
   if (performance.now() - lastPause < 20) return null;
   return new Promise((resolve) =>
     setTimeout(() => {

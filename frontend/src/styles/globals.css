@@ -398,10 +398,20 @@
   0%, 49% { opacity: 1; }
   50%, 100% { opacity: 0.25; }
 }
+/* Something out of range: slow enough to read, and never more than one flash a second. */
+@keyframes alert-blink {
+  50% { opacity: 0.15; }
+}
+.animate-alert { animation: alert-blink 1.4s ease-in-out infinite; }
+/* Air through a server: a picture that repeats itself moves by one of its steps. */
+@keyframes air { from { transform: translateX(var(--air-step)); } }
+.animate-air { animation: air 1.4s linear infinite; }
 .animate-fan-spin { animation: fan-spin 2s linear infinite; }
 .animate-fan-alarm { animation: fan-alarm 0.45s steps(1) infinite; }
 
 @media (prefers-reduced-motion: reduce) {
+  .animate-alert,
+  .animate-air,
   .animate-fan-spin,
   .animate-fan-alarm { animation: none !important; }
 }
