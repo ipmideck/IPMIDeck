@@ -29,6 +29,7 @@ from backend.modules.fanpilot.groups import (
     load_layout,
     mark_probing,
     save_controls,
+    set_every_fan,
 )
 from backend.modules.sensors.tasks import wake_loop as wake_sensor_loop
 
@@ -435,7 +436,9 @@ async def _recover_to_bmc_auto(
                 )
             ]
             if mode == "fixed":
-                results.append(await ctx.ipmi.set_fan_speed(host, user, pwd, speed, vendor=vendor))
+                results.append(
+                    await set_every_fan(ctx, server_id, (host, user, pwd), speed, vendor)
+                )
         # The fail-safe applied only if ALL the writes were accepted.
         failed = [r for r in results if r is not None and not r.ok]
         ipmi_ok = not failed
@@ -905,19 +908,10 @@ async def _apply_fan_write(
         # Groups that want the same speed need one command, not one for each fan.
         together = speeds is None or set(speeds.values()) == {target_speed}
         if together or (everything_first and _sent_to_all.get(server_id) != target_speed):
-            res = await ctx.ipmi.set_fan_speed(host, user, pwd, target_speed, vendor=vendor)
+            res = await set_every_fan(ctx, server_id, (host, user, pwd), target_speed, vendor)
             _sent_to_all[server_id] = target_speed if res.ok else None
-            if not res.ok:
+            if together or not res.ok:
                 return res
-        if together:
-            # On a Supermicro that command names zones 0 and 1: any other needs its own.
-            others = {
-                control: target_speed for control in speeds or ()
-                if vendor.lower() == "supermicro" and control > 1
-            }
-            if others:
-                res = await ctx.ipmi.set_fan_speeds(host, user, pwd, others, vendor=vendor)
-            return res
         for control, speed in speeds.items():
             _let_clicks_first(server_id)
             res = await ctx.ipmi.set_fan_speeds(host, user, pwd, {control: speed}, vendor=vendor)
@@ -1344,8 +1338,8 @@ async def _give_fans_back(ctx, server) -> bool:
             result = await ctx.ipmi.set_fan_mode(*login, manual=True, vendor=vendor)
             if result.ok:
                 speed = now["fan_desired_speed"]
-                result = await ctx.ipmi.set_fan_speed(
-                    *login, 100 if speed is None else int(speed), vendor=vendor
+                result = await set_every_fan(
+                    ctx, server_id, login, 100 if speed is None else int(speed), vendor
                 )
         if result.ok:
             if now:
@@ -1406,8 +1400,8 @@ async def _resume_server(ctx, row, gap: float, threshold: int) -> None:
                     mode_r = await ctx.ipmi.set_fan_mode(
                         host, user, pwd, manual=True, vendor=vendor
                     )
-                    speed_r = await ctx.ipmi.set_fan_speed(
-                        host, user, pwd, speed, vendor=vendor
+                    speed_r = await set_every_fan(
+                        ctx, server_id, (host, user, pwd), speed, vendor
                     )
                     resume_ok = (mode_r is None or mode_r.ok) and (
                         speed_r is None or speed_r.ok

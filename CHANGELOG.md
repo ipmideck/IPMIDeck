@@ -135,9 +135,9 @@ left out. `tests/unit/test_changelog_format.py` enforces this.
   readings of the others. An unusable fan curve, including `NaN` or `Infinity` points, runs that
   server's fans at 100% and says why, while the other servers keep their curves.
 - **FanPilot never overrules you, and lets go of the fans when it should.** A mode chosen while it
-  is writing, or on a server just added, stays. The BMC gets the fans back when you delete a
-  server, change its address or vendor, or close the IPMIDeck window. A safety limit above 105 °C
-  is refused.
+  writes, or on a server just added, stays. The BMC gets the fans back when you delete a server,
+  change its address or vendor, or close the window. Safety limits stop at 105 °C. Extra
+  Supermicro zones follow too.
 - **An upgrade or a failed load no longer breaks an open page.** An open tab gets the new version
   instead of "Failed to fetch dynamically imported module", and a dashboard that did not load can
   no longer be overwritten by the one widget you add to it.

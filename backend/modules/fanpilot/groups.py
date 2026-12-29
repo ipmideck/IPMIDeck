@@ -21,6 +21,10 @@ RISE = 1.2             # a fan follows a control when its RPM grows at least thi
 MAX_TEMP_C = 75.0      # the recognition gives up at this temperature
 SETTLE_SECONDS = 10.0  # time a fan is given to change speed and the BMC to report it
 
+# The controls the command for all the fans leaves out. A Supermicro's names zones 0 and 1, and a
+# board can have more: the manual mode puts those at full speed, and they need their own command.
+_LEFT_OUT = {"supermicro": range(2, FAN_CONTROL_LIMIT["supermicro"])}
+
 
 class DetectionStopped(Exception):
     """The recognition cannot go on. The code says why, and the web UI has a sentence for it."""
@@ -28,6 +32,24 @@ class DetectionStopped(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+async def set_every_fan(ctx, server_id: str, login: tuple[str, str, str], speed: int, vendor: str):
+    """Give all the fans of a server the same speed, and return the outcome.
+
+    A zone the recognition has not found is not written to: it stays at full speed.
+    """
+    result = await ctx.ipmi.set_fan_speed(*login, speed, vendor=vendor)
+    left_out = _LEFT_OUT.get(vendor.lower())
+    if not left_out or (result is not None and not result.ok):
+        return result
+    layout = await load_layout(ctx.db, server_id, login[0], vendor)
+    speeds = {c["id"]: speed for c in layout["controls"] if c["id"] in left_out}
+    if speeds:
+        others = await ctx.ipmi.set_fan_speeds(*login, speeds, vendor=vendor)
+        if not others.ok:
+            return others
+    return result
 
 
 async def detect_controls(ipmi, login: tuple[str, str, str], vendor: str, progress: dict,
@@ -80,6 +102,10 @@ async def detect_controls(ipmi, login: tuple[str, str, str], vendor: str, progre
     progress.update(phase="start", total=len(fans), step_seconds=settle * 1.5)
     check(await ipmi.set_fan_mode(*login, manual=True, vendor=vendor))
     check(await ipmi.set_fan_speed(*login, BASE_PCT, vendor=vendor))
+    for control in _LEFT_OUT.get(vendor, ()):
+        result = await ipmi.set_fan_speeds(*login, {control: BASE_PCT}, vendor=vendor)
+        if result.kind != "rejected":  # that one is not there
+            check(result)
     rest = await settled(settle * 1.5)
     progress.update(phase="test", total=len(rest), fans=[], step_seconds=settle)
 

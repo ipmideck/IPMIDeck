@@ -23,7 +23,7 @@ from backend.modules.fanpilot.engine import (
     clean_sensor_names,
     normalize_profile_sensors,
 )
-from backend.modules.fanpilot.groups import groups_fit, load_layout, save_groups
+from backend.modules.fanpilot.groups import groups_fit, load_layout, save_groups, set_every_fan
 from backend.modules.fanpilot.tasks import (
     announce_state,
     detection_state,
@@ -493,7 +493,7 @@ async def set_fanpilot_mode(server_id: str, body: FanMode, lang: str = Depends(g
             mode_res = await ctx.ipmi.set_fan_mode(host, user, pwd, manual=True, vendor=vendor)
             speed_res = None
             if mode_res is None or mode_res.ok:
-                speed_res = await ctx.ipmi.set_fan_speed(host, user, pwd, speed, vendor=vendor)
+                speed_res = await set_every_fan(ctx, server_id, (host, user, pwd), speed, vendor)
             write_ok = (mode_res is None or mode_res.ok) and (speed_res is None or speed_res.ok)
             argv_echo = _fan_argv_echo(mode_res, speed_res)
             if not write_ok:

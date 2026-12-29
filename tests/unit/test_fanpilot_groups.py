@@ -21,6 +21,7 @@ from backend.modules import ModuleContext, get_ctx, set_ctx
 from backend.modules.fanpilot import groups as fan_groups
 from backend.modules.fanpilot import tasks as fp_tasks
 from backend.modules.fanpilot.groups import DetectionStopped, detect_controls, groups_fit
+from backend.modules.fanpilot.routes import FanMode, set_fanpilot_mode
 
 MODULES = Path(__file__).resolve().parents[2] / "backend" / "modules"
 SERVER = "srv-1"
@@ -72,6 +73,19 @@ class _BMC:
         if self.after_write:
             self.after_write()
         return OK
+
+
+class _Supermicro(_BMC):
+    """Taking its fans puts them at full speed; its command for all of them names two zones."""
+
+    async def set_fan_mode(self, _h, _u, _p, manual, vendor="dell"):
+        if manual and not self.manual and self.answer.ok:
+            self.speed = dict.fromkeys(self.speed, 100)
+        return await super().set_fan_mode(_h, _u, _p, manual, vendor)
+
+    async def set_fan_speed(self, _h, _u, _p, speed_pct, vendor="dell"):
+        zones = [int(argv[5], 16) for argv in build_fan_argv(vendor, "speed", duty=speed_pct)]
+        return await self.set_fan_speeds(_h, _u, _p, dict.fromkeys(zones, speed_pct), vendor)
 
 
 def _dell(n: int = 6, first: int = 0) -> _BMC:
@@ -149,7 +163,8 @@ async def test_fans_that_move_together_are_one_control():
 
 
 async def test_supermicro_zones_are_learned_and_not_assumed():
-    bmc = _BMC({0: ["FAN1", "FAN2"], 1: ["FANA"], 2: ["FANB"]})
+    """The third zone starts at full speed: it must slow down like the others to be seen."""
+    bmc = _Supermicro({0: ["FAN1", "FAN2"], 1: ["FANA"], 2: ["FANB"]})
     found = await _detect(bmc, vendor="supermicro")
     assert [c["fans"] for c in found] == [["FAN1", "FAN2"], ["FANA"], ["FANB"]]
 
@@ -371,17 +386,10 @@ async def test_groups_that_want_the_same_speed_need_one_command(rig):
     assert bmc.writes == ["manual", 100] and set(bmc.speed.values()) == {100}
 
 
-async def test_full_speed_reaches_every_zone_of_a_supermicro(rig, monkeypatch):
-    """Its command for all the fans names two zones, and a server can have more."""
-    db, bmc, _ws = rig
-    bmc.controls = {0: ["FAN1"], 1: ["FANA"], 2: ["FANB"]}
-    bmc.speed = {"FAN1": 25, "FANA": 25, "FANB": 25}
-
-    async def all_fans(h, u, p, speed_pct, vendor):
-        zones = [int(argv[5], 16) for argv in build_fan_argv(vendor, "speed", duty=speed_pct)]
-        return await bmc.set_fan_speeds(h, u, p, dict.fromkeys(zones, speed_pct))
-
-    monkeypatch.setattr(bmc, "set_fan_speed", all_fans)
+async def _three_zones(db) -> _Supermicro:
+    """The server of the rig becomes a Supermicro whose third zone is held at 25%."""
+    bmc = _Supermicro({0: ["FAN1"], 1: ["FANA"], 2: ["FANB"]})
+    set_ctx(ModuleContext(db=db, ipmi=bmc, ws=get_ctx().ws, config=_Config))
     await db.execute("UPDATE servers SET vendor = 'supermicro'")
     controls = [{"id": zone, "fans": fans} for zone, fans in bmc.controls.items()]
     await fan_groups.save_controls(db, SERVER, HOST, "supermicro", controls)
@@ -391,9 +399,65 @@ async def test_full_speed_reaches_every_zone_of_a_supermicro(rig, monkeypatch):
     ])
     await _tick(db)
     assert bmc.speed == {"FAN1": 60, "FANA": 60, "FANB": 25}
+    return bmc
+
+
+async def _groups_too_hot(db, _server):
     await _reading(db, "CPU 1", 99, "critical")
     await _tick(db)
-    assert bmc.speed == {"FAN1": 100, "FANA": 100, "FANB": 100}
+    return 100
+
+
+async def _one_profile(_db, server):
+    assert await fp_tasks._apply_fan_write(get_ctx(), server, 45)
+    return 45
+
+
+async def _fail_safe(_db, server):
+    await fp_tasks._recover_to_bmc_auto(
+        get_ctx(), SERVER, HOST, "u", "p", reason="sensor_stale", vendor=server["vendor"]
+    )
+    return 100
+
+
+async def _fixed_speed(_db, _server):
+    answer = await set_fanpilot_mode(SERVER, FanMode(mode="manual", manual_speed=40), "en")
+    assert answer["success"] is True
+    return 40
+
+
+async def _fixed_speed_after_a_restart(db, _server):
+    await db.execute("UPDATE servers SET fan_desired_mode = 'manual', fan_desired_speed = 40")
+    row = await db.fetchone("SELECT * FROM servers WHERE id = ?", (SERVER,))
+    await fp_tasks._resume_server(get_ctx(), row, gap=1.0, threshold=60)
+    return 40
+
+
+async def _fixed_speed_after_a_recognition(db, server):
+    await db.execute("UPDATE servers SET fan_desired_mode = 'manual', fan_desired_speed = 40")
+    assert await fp_tasks._give_fans_back(get_ctx(), server)
+    return 40
+
+
+@pytest.mark.parametrize("way", [
+    _groups_too_hot, _one_profile, _fail_safe, _fixed_speed, _fixed_speed_after_a_restart,
+    _fixed_speed_after_a_recognition,
+])
+async def test_one_speed_for_all_reaches_every_zone_of_a_supermicro(rig, way):
+    """Its command for all the fans names two zones, and a server can have more."""
+    db, _bmc, _ws = rig
+    bmc = await _three_zones(db)
+    server = await db.fetchone("SELECT * FROM servers WHERE id = ?", (SERVER,))
+    speed = await way(db, server)
+    assert bmc.speed == {"FAN1": speed, "FANA": speed, "FANB": speed}
+
+
+async def test_a_zone_that_refuses_its_speed_is_not_called_a_success(rig):
+    db, _bmc, _ws = rig
+    bmc = await _three_zones(db)
+    del bmc.controls[2]
+    server = await db.fetchone("SELECT * FROM servers WHERE id = ?", (SERVER,))
+    assert await fp_tasks._apply_fan_write(get_ctx(), server, 100) is False
 
 
 async def test_a_fan_no_single_command_moves_follows_the_fastest_group(rig):
