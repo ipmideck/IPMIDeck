@@ -20,7 +20,7 @@ retry backoff doesn't actually wait. Synthetic host 192.0.2.10 (RFC5737).
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -81,11 +81,13 @@ class _FakeWS:
     def last_known(self, server_id):
         return self.known
 
-    def read(self, rpm: float) -> None:
-        """The sensors are read now, and the fans are at this speed."""
+    def read(self, rpm: float, seconds_later: float = 0.0) -> None:
+        """The sensors are read, and the fans are at this speed."""
         self.known = {
             "sensors": {"Fan1": {"type": "fan", "value": rpm}},
-            "read_at": datetime.now(timezone.utc).isoformat(),
+            "read_at": (
+                datetime.now(timezone.utc) + timedelta(seconds=seconds_later)
+            ).isoformat(),
         }
 
     async def broadcast_alert(self, server_id, severity, sensor, message, value, **_words):
@@ -445,7 +447,8 @@ async def test_the_fans_are_confirmed_only_when_they_went_the_right_way(
         ws.read(1000.0)
         await fp_tasks._apply_fan_write(get_ctx(), srv, then)
         if rpm:
-            ws.read(rpm)
+            # The clock of Windows can give the change and this read the same time.
+            ws.read(rpm, seconds_later=1)
         await fp_tasks._readback_confirm(get_ctx(), srv)
     finally:
         fp_tasks._last_commanded_speed.pop("srv-c12", None)

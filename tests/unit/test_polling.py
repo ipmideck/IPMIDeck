@@ -56,15 +56,19 @@ async def test_a_dead_server_does_not_hold_back_the_others(loops, loop):
 
 
 @pytest.fixture
-def rounds(monkeypatch):
-    """The sensor loop with two servers that answer at once and a round every 0.2 seconds."""
+def rounds(request, monkeypatch):
+    """The sensor loop with two servers that answer at once and a round every 0.2 seconds, or
+    every as many as the test asks for."""
     seen: list[tuple[float, str]] = []
 
     async def poll(server, key):
         seen.append((time.monotonic(), server["id"]))
 
     ctx = SimpleNamespace(
-        db=_Db(), config=SimpleNamespace(ipmi=SimpleNamespace(poll_interval=0.2)),
+        db=_Db(),
+        config=SimpleNamespace(
+            ipmi=SimpleNamespace(poll_interval=getattr(request, "param", 0.2))
+        ),
     )
     monkeypatch.setattr("backend.modules.get_ctx", lambda: ctx)
     monkeypatch.setattr("backend.main.auth", SimpleNamespace(get_encryption_key=lambda: b""))
@@ -72,6 +76,9 @@ def rounds(monkeypatch):
     monkeypatch.setattr(sensor_tasks, "_next_retry", {})
     monkeypatch.setattr(sensor_tasks, "_reads_to_come", {})
     return seen
+
+
+no_other_round = pytest.mark.parametrize("rounds", [60], indirect=True)
 
 
 async def _run_loop_for(seconds: float, meanwhile=None) -> None:
@@ -106,36 +113,40 @@ async def test_all_the_servers_are_read_at_once_when_none_is_named(rounds):
     assert sorted(name for _, name in rounds) == ["alive", "alive", "dead", "dead"]
 
 
+# The clock of Windows moves in steps of 15 ms: the two reads must be further apart than that.
+@no_other_round
 async def test_the_new_speed_is_read_twice_after_a_change(rounds, monkeypatch):
-    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.03, 0.06))
+    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.1, 0.2))
 
     async def change():
         sensor_tasks.read_after_change("alive")
 
-    await _run_loop_for(0.09, change)
+    await _run_loop_for(0.4, change)
     assert [name for _, name in rounds].count("alive") == 3
     assert [name for _, name in rounds].count("dead") == 1
 
 
+@no_other_round
 async def test_only_the_last_of_many_changes_is_read_again(rounds, monkeypatch):
-    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.03, 0.06))
+    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.1, 0.2))
 
     async def change():
         for _ in range(4):
             sensor_tasks.read_after_change("alive")
 
-    await _run_loop_for(0.09, change)
+    await _run_loop_for(0.4, change)
     assert [name for _, name in rounds].count("alive") == 3
 
 
+@no_other_round
 async def test_a_removed_server_is_not_read_again(rounds, monkeypatch):
-    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.03, 0.06))
+    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.1, 0.2))
 
     async def change_and_remove():
         sensor_tasks.read_after_change("alive")
         sensor_tasks.forget_server("alive")
 
-    await _run_loop_for(0.09, change_and_remove)
+    await _run_loop_for(0.4, change_and_remove)
     assert [name for _, name in rounds].count("alive") == 1
     assert "alive" not in sensor_tasks._reads_to_come
 
