@@ -135,18 +135,16 @@ def test_only_7_to_365_days_can_be_chosen(client):
         assert client.get(url).json()["days"] == 30
 
 
-def test_a_bad_number_already_stored_never_deletes_the_history(client, tmp_path):
+def test_a_bad_number_already_stored_never_deletes_the_history(client, tmp_path, write_db):
     db_path = tmp_path / "ipmideck.db"
     server = _sql(db_path, "SELECT id FROM servers LIMIT 1")[0][0]
-    _sql(
-        db_path,
+    write_db(
         "INSERT INTO sensor_readings (server_id, sensor_name, sensor_type, value, timestamp) "
         "VALUES (?, 'old', 'temperature', 20, datetime('now', '-100 days'))", (server,),
     )
 
     def after_a_cleanup_with(stored):
-        _sql(
-            db_path,
+        write_db(
             "INSERT OR REPLACE INTO app_config (key, value) VALUES ('data.retention_days', ?)",
             (stored,),
         )

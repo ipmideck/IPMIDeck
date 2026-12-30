@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -326,12 +325,9 @@ def test_update_refuses_invalid_sensors(client, bad):
     assert _get(client, pid) == before
 
 
-def test_a_row_edited_by_an_older_version_reads_back_as_its_single_sensor(client, tmp_path):
+def test_a_row_edited_by_an_older_version_reads_back_as_its_single_sensor(client, write_db):
     pid = _create(client, source_sensors=["CPU Temp", "Exhaust Temp"])
-    con = sqlite3.connect(tmp_path / "ipmideck.db")
-    with con:
-        con.execute("UPDATE fan_profiles SET source_sensor = ? WHERE id = ?", ("Inlet Temp", pid))
-    con.close()
+    write_db("UPDATE fan_profiles SET source_sensor = ? WHERE id = ?", ("Inlet Temp", pid))
     profile = _get(client, pid)
     assert profile["source_sensors"] == ["Inlet Temp"]
     assert profile["source_sensor"] == "Inlet Temp"

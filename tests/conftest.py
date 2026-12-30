@@ -176,6 +176,21 @@ def client(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def write_db(client):
+    """Changes the database behind the API, with the app's own connection: while that one is
+    reading, it does not see yet what another connection wrote."""
+
+    def write(statement: str, params: tuple = ()) -> None:
+        async def run() -> None:
+            await bm.db.execute(statement, params)
+            await bm.db.commit()
+
+        client.portal.call(run)
+
+    return write
+
+
+@pytest.fixture
 async def auth_manager(tmp_path):
     """Strategy C: a tmp-dir AuthManager + Database for focused auth/crypto unit tests.
 
