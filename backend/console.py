@@ -216,14 +216,15 @@ def read_key() -> str | None:
             return None
         finally:
             with contextlib.suppress(termios.error):
-                termios.tcsetattr(fd, termios.TCSADRAIN, old)
+                termios.tcsetattr(fd, termios.TCSANOW, old)
 
 
 def keep_terminal():
     """Return what puts the terminal back as it is now.
 
     The key reader changes it while it waits, and it is still waiting when the app ends: the shell
-    would no longer show what is typed.
+    would no longer show what is typed. Never TCSADRAIN: on macOS it waits, without an end, for a
+    terminal that does not read what was printed.
     """
     try:
         import termios
@@ -235,7 +236,7 @@ def keep_terminal():
 
     def restore() -> None:
         with contextlib.suppress(termios.error):  # it was closed
-            termios.tcsetattr(fd, termios.TCSADRAIN, before)
+            termios.tcsetattr(fd, termios.TCSANOW, before)
 
     return restore
 

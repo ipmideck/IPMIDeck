@@ -142,8 +142,8 @@ if (refMissing.length || refExtra.length)
 // The same names do not mean the same content: a file changed by hand keeps its name.
 const read = (path) => {
   const content = readFileSync(path, "latin1");
-  // git may check text out with Windows line endings.
-  return /\.(html|js|css|svg)$/.test(path) ? content.replace(/\r\n/g, "\n") : content;
+  // git may check text out with Windows line endings, and Vite mixes them with its own.
+  return /\.(html|js|css|svg)$/.test(path) ? content.replace(/\r/g, "") : content;
 };
 const allFiles = (dir) =>
   readdirSync(dir, { recursive: true, withFileTypes: true })

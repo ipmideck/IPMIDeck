@@ -19,6 +19,7 @@ import signal
 import socket
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import urllib.error
@@ -48,8 +49,9 @@ def _check(home: Path, demo: bool) -> None:
     # A folder with a space in its name: common on Windows and macOS.
     data = home / ("demo data" if demo else "my data")
     data.mkdir()
-    command = shutil.which("ipmideck", path=str(Path(sys.executable).parent))
-    assert command, f"no ipmideck command next to {sys.executable}: install the wheel first"
+    scripts = sysconfig.get_path("scripts")  # on Windows it is not the folder of python.exe
+    command = shutil.which("ipmideck", path=scripts)
+    assert command, f"no ipmideck command in {scripts}: install the wheel first"
     port = _free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith("IPMIDECK_")}
     env.update(IPMIDECK_DATA_DIR=str(data), PYTHONUTF8="1", NO_COLOR="1")

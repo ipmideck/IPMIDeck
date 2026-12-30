@@ -1050,11 +1050,20 @@ async def _goes_offline(rig, server_id=A) -> None:
     await rig.db.commit()
 
 
+def _at_rest() -> bool:
+    """The loop waits for the next round, and no server is still being driven."""
+    wake = fp_tasks._wake_event
+    return bool(wake and not wake.is_set() and wake._waiters) and not any(
+        task.get_coro().__qualname__ == "ServerPolls._run" for task in asyncio.all_tasks()
+    )
+
+
 async def _ticks(rig, count=3) -> None:
-    """Let the running loop go round this many times."""
+    """Let the running loop go round this many times, however slow the computer is."""
     for _ in range(count):
         fp_tasks.wake_loop()
         await asyncio.sleep(0.05)
+        await _until(_at_rest)
 
 
 async def test_the_fail_safe_waits_for_its_turn_with_the_bmc(rig, monkeypatch):
