@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import type { StageEvents } from "@/modules/rack/stage";
@@ -427,7 +427,7 @@ describe("Fans of the open server", () => {
       ],
     });
     // Ready for the next group.
-    expect(scene.select).toHaveBeenLastCalledWith([]);
+    await waitFor(() => expect(scene.select).toHaveBeenLastCalledWith([]));
   });
 
   it("shows each group in its colour and gives the next one another", async () => {
