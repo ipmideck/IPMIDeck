@@ -5,12 +5,15 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
+import threading
+import time
 from pathlib import Path
 
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
+from backend.core import certs
 from backend.core.certs import generate_self_signed, resolve_tls_files
 from backend.core.config import AppConfig, DataConfig, ServerConfig
 
@@ -173,3 +176,36 @@ def test_a_broken_hostname_lookup_still_yields_a_certificate(tmp_path, monkeypat
     ).value
     assert "localhost" in set(san.get_values_for_type(x509.DNSName))
     assert ipaddress.ip_address("127.0.0.1") in san.get_values_for_type(x509.IPAddress)
+
+
+def test_a_computer_without_a_name_does_not_get_a_certificate_for_every_site(tmp_path, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "")
+    monkeypatch.setattr(socket, "getfqdn", lambda _: "")
+    cert_path, _ = generate_self_signed(tmp_path / "certs")
+    limits = _load(cert_path).extensions.get_extension_for_class(x509.NameConstraints).value
+    assert "" not in {entry.value for entry in limits.permitted_subtrees}
+
+
+def test_a_name_the_network_does_not_know_does_not_hold_the_certificate(tmp_path, monkeypatch):
+    """macOS looks for such a name for more than half a minute, and the app stood still."""
+    over = threading.Event()
+
+    def no_answer(*_):
+        over.wait(15)
+        raise OSError("name not known")
+
+    monkeypatch.setattr(certs, "_LOOKUP_SECONDS", 0.05)
+    monkeypatch.setattr(socket, "getaddrinfo", no_answer)
+    monkeypatch.setattr(socket, "getfqdn", no_answer)
+    began = time.monotonic()
+    cert_path, _ = generate_self_signed(tmp_path / "certs")
+    took = time.monotonic() - began
+    over.set()
+    assert took < 10
+    san = _load(cert_path).extensions.get_extension_for_class(
+        x509.SubjectAlternativeName
+    ).value
+    assert socket.gethostname() in san.get_values_for_type(x509.DNSName)
+    # The address the other computers use is there all the same.
+    addresses = {str(ip) for ip in san.get_values_for_type(x509.IPAddress)}
+    assert certs._own_address() in {None, *addresses}

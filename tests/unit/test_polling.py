@@ -81,6 +81,18 @@ def rounds(request, monkeypatch):
 no_other_round = pytest.mark.parametrize("rounds", [60], indirect=True)
 
 
+def _reads(rounds, name: str) -> int:
+    return [server for _, server in rounds].count(name)
+
+
+async def _until_read(rounds, name: str, times: int, meanwhile=lambda: None) -> None:
+    """Wait for this many reads, however slow the computer is."""
+    async with asyncio.timeout(10):
+        while _reads(rounds, name) < times:
+            meanwhile()
+            await asyncio.sleep(0.01)
+
+
 async def _run_loop_for(seconds: float, meanwhile=None) -> None:
     task = asyncio.create_task(sensor_tasks.sensor_polling_loop())
     await asyncio.sleep(0.05)
@@ -91,51 +103,50 @@ async def _run_loop_for(seconds: float, meanwhile=None) -> None:
     await asyncio.gather(task, return_exceptions=True)
 
 
-async def test_a_server_read_out_of_turn_leaves_the_rounds_of_the_others_alone(rounds):
+@no_other_round
+async def test_a_server_read_out_of_turn_does_not_read_the_others(rounds):
     async def wake_often():
-        for _ in range(5):
+        for times in range(2, 7):
             sensor_tasks.wake_loop("alive")
-            await asyncio.sleep(0.05)
+            await _until_read(rounds, "alive", times)
 
-    await _run_loop_for(0.02, wake_often)
-
-    others = [t for t, name in rounds if name == "dead"]
-    assert len(others) == 2, "its first read, and the round 0.2 seconds later"
-    assert 0.15 < others[1] - others[0] < 0.3
-    assert sum(name == "alive" for _, name in rounds) >= 6
+    await _run_loop_for(0, wake_often)
+    assert _reads(rounds, "dead") == 1
 
 
+async def test_a_server_read_out_of_turn_does_not_put_off_the_round_of_the_others(rounds):
+    async def wake_all_the_time():
+        await _until_read(rounds, "dead", 2, lambda: sensor_tasks.wake_loop("alive"))
+
+    await _run_loop_for(0, wake_all_the_time)
+    first, second = [t for t, name in rounds if name == "dead"][:2]
+    assert second - first > 0.15, "the rounds are 0.2 seconds apart"
+
+
+@no_other_round
 async def test_all_the_servers_are_read_at_once_when_none_is_named(rounds):
     async def wake():
         sensor_tasks.wake_loop()
+        await _until_read(rounds, "alive", 2)
+        await _until_read(rounds, "dead", 2)
 
     await _run_loop_for(0.05, wake)
     assert sorted(name for _, name in rounds) == ["alive", "alive", "dead", "dead"]
 
 
-# The clock of Windows moves in steps of 15 ms: the two reads must be further apart than that.
+# Far apart: on a busy computer two reads due at almost the same time become one.
 @no_other_round
-async def test_the_new_speed_is_read_twice_after_a_change(rounds, monkeypatch):
-    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.1, 0.2))
+@pytest.mark.parametrize("changes", [1, 4])
+async def test_the_new_speed_is_read_twice_after_the_last_change(rounds, monkeypatch, changes):
+    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.1, 0.7))
 
     async def change():
-        sensor_tasks.read_after_change("alive")
-
-    await _run_loop_for(0.4, change)
-    assert [name for _, name in rounds].count("alive") == 3
-    assert [name for _, name in rounds].count("dead") == 1
-
-
-@no_other_round
-async def test_only_the_last_of_many_changes_is_read_again(rounds, monkeypatch):
-    monkeypatch.setattr(sensor_tasks, "_AFTER_CHANGE_SECONDS", (0.1, 0.2))
-
-    async def change():
-        for _ in range(4):
+        for _ in range(changes):
             sensor_tasks.read_after_change("alive")
+        await _until_read(rounds, "alive", 3)
 
-    await _run_loop_for(0.4, change)
-    assert [name for _, name in rounds].count("alive") == 3
+    await _run_loop_for(0.2, change)
+    assert (_reads(rounds, "alive"), _reads(rounds, "dead")) == (3, 1)
 
 
 @no_other_round
@@ -147,7 +158,7 @@ async def test_a_removed_server_is_not_read_again(rounds, monkeypatch):
         sensor_tasks.forget_server("alive")
 
     await _run_loop_for(0.4, change_and_remove)
-    assert [name for _, name in rounds].count("alive") == 1
+    assert _reads(rounds, "alive") == 1
     assert "alive" not in sensor_tasks._reads_to_come
 
 

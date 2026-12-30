@@ -7,9 +7,11 @@ owner-only file permissions as the at-rest encryption key (_set_secure_permissio
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import logging
 import socket
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -26,6 +28,17 @@ logger = logging.getLogger("ipmideck.certs")
 _BASE_DNS_NAMES = ("localhost", "ipmideck.local")
 _BASE_IPS = ("127.0.0.1", "::1")
 
+# An answer comes at once or not at all: macOS looks for an unknown name for over half a minute.
+_LOOKUP_SECONDS = 3.0
+
+
+def _own_address() -> str | None:
+    """The address other computers reach this one at, also when its name leads nowhere."""
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))  # only picks the network card: nothing is sent
+        return probe.getsockname()[0]
+    return None
+
 
 def _local_identities() -> tuple[list[str], list[str]]:
     """Best-effort list of the names and addresses this machine answers to.
@@ -33,29 +46,28 @@ def _local_identities() -> tuple[list[str], list[str]]:
     A dashboard is reached at whatever the operator typed — a LAN address, a short
     hostname, a `.local` name. A certificate that covers only loopback fails with a name
     mismatch, which browsers do NOT let you click through the way they do an unknown
-    issuer. Resolution is wrapped because a box with broken DNS must still get a
-    certificate rather than fail to start.
+    issuer. Resolution is wrapped, and has little time, because a box with broken DNS must
+    still get a certificate rather than fail to start.
     """
-    names: list[str] = []
-    addresses: list[str] = []
+    own = _own_address()
+    addresses = [own] if own else []
     try:
         hostname = socket.gethostname()
-        if hostname:
-            names.append(hostname)
-            try:
-                fqdn = socket.getfqdn(hostname)
-                if fqdn and fqdn != hostname:
-                    names.append(fqdn)
-            except OSError:
-                pass
-            try:
-                for info in socket.getaddrinfo(hostname, None):
-                    addresses.append(str(info[4][0]))
-            except OSError:
-                pass
     except OSError:
         logger.debug("Could not determine local host identity", exc_info=True)
-    return names, addresses
+        return [], addresses
+    names = [hostname]
+
+    def look_up() -> None:
+        with contextlib.suppress(OSError, UnicodeError):
+            addresses.extend(str(info[4][0]) for info in socket.getaddrinfo(hostname, None))
+        with contextlib.suppress(OSError, UnicodeError):
+            names.append(socket.getfqdn(hostname))
+
+    looking = threading.Thread(target=look_up, name="certificate-names", daemon=True)
+    looking.start()
+    looking.join(_LOOKUP_SECONDS)
+    return list(names), list(addresses)  # it may still be looking
 
 
 def _subject_alt_names() -> x509.SubjectAlternativeName:
@@ -64,7 +76,7 @@ def _subject_alt_names() -> x509.SubjectAlternativeName:
     seen_names: set[str] = set()
     for name in (*_BASE_DNS_NAMES, *dns_names):
         lowered = name.lower()
-        if lowered in seen_names:
+        if not name or lowered in seen_names:  # an empty one would allow every site
             continue
         seen_names.add(lowered)
         try:

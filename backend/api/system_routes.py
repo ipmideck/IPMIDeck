@@ -383,7 +383,7 @@ async def gen_cert():
 
     try:
         cert_dir = Path(config.data.db_path).parent / "certs"
-        cert_path, key_path = generate_self_signed(cert_dir)
+        cert_path, key_path = await asyncio.to_thread(generate_self_signed, cert_dir)
         update_server_yaml({"cert_file": str(cert_path), "key_file": str(key_path)})
         # Reflect in the in-memory config so a later https toggle persists the paths too.
         config.server.cert_file = str(cert_path)
