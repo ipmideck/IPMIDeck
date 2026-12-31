@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import backend.core.crypto as crypto_mod
 import backend.main as main_mod
+from backend.core.ipmi_service import IPMIService
 from backend.modules import ModuleContext, get_ctx, set_ctx
 from backend.modules.fanpilot import tasks as fp_tasks
 
@@ -29,6 +30,9 @@ class _FakeIPMI:
     def __init__(self) -> None:
         self.mode_calls: list[dict] = []
         self.speed_calls: list[dict] = []
+
+    set_fans = IPMIService.set_fans  # one command after the other
+    hurry = IPMIService.hurry
 
     async def set_fan_mode(self, host, user, password, manual, vendor="dell"):
         self.mode_calls.append({"manual": manual, "vendor": vendor})
@@ -51,7 +55,7 @@ class _FakeWS:
     def __init__(self) -> None:
         self.alerts: list[dict] = []
 
-    async def broadcast_alert(self, server_id, severity, sensor, message, value):
+    async def broadcast_alert(self, server_id, severity, sensor, message, value, **_words):
         self.alerts.append(
             {
                 "server_id": server_id,

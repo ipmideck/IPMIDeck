@@ -1,0 +1,105 @@
+/* The welcome page and the way from there to the first question. */
+
+.setup-welcome {
+  --glow: #1d1d22;
+  --out: cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 700ms cubic-bezier(0.4, 0, 0.6, 1);
+}
+:root:not(.dark) .setup-welcome { --glow: #ffffff; }
+.setup-welcome[data-leaving="true"] { opacity: 0; pointer-events: none; }
+
+/* At first the whole page is for the server. The title gets its room while the camera rises. */
+.setup-scene {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent calc(-4rem + 11.5rem * var(--k, 0)),
+    #000 calc(11rem * var(--k, 0)),
+    #000 calc(100% - 12% * var(--k, 0)),
+    transparent calc(112% - 12% * var(--k, 0))
+  );
+}
+@media (min-width: 1024px) {
+  .setup-scene {
+    mask-image:
+      linear-gradient(to right, transparent calc(-20% + 52% * var(--k, 0)), #000 calc(-1% + 51% * var(--k, 0))),
+      linear-gradient(to bottom, transparent calc(-5rem + 8rem * var(--k, 0)), #000 calc(8rem * var(--k, 0)));
+    mask-composite: intersect;
+  }
+}
+
+/* One after the other, from the left. Out all together, and faster. */
+.setup-comes,
+.setup-word {
+  opacity: 0;
+  transition: opacity 220ms ease-in, transform 220ms ease-in, filter 220ms ease-in, clip-path 220ms ease-in;
+}
+.setup-comes { transform: translateX(-1.75rem); }
+.setup-word {
+  transform: translateX(-0.5em);
+  clip-path: inset(-15% 100% -25% -10%);
+  filter: blur(8px);
+}
+[data-on="true"] :is(.setup-comes, .setup-word) {
+  opacity: 1;
+  transform: none;
+  filter: none;
+  clip-path: inset(-15% -10% -25% -10%);
+  transition: opacity 700ms var(--out), transform 900ms var(--out), filter 700ms var(--out), clip-path 1000ms var(--out);
+  transition-delay: calc(var(--turn) * 95ms);
+}
+[data-leaving="true"] :is(.setup-comes, .setup-word) {
+  transform: translateX(-1rem);
+  clip-path: inset(-15% -10% -25% -10%);
+}
+/* The next step has it already. */
+.setup-welcome[data-leaving="true"]:has(~ * .setup-tile) .setup-logo { transition: none; opacity: 0; }
+
+.setup-chrome,
+.setup-picker { opacity: 0; transition: opacity 200ms ease-in, transform 200ms ease-in; }
+.setup-picker { transform: translateY(-0.75rem); }
+:is(.setup-chrome, .setup-picker)[data-on="true"] {
+  opacity: 1;
+  transform: none;
+  transition: opacity 700ms cubic-bezier(0.16, 1, 0.3, 1) 420ms, transform 900ms cubic-bezier(0.16, 1, 0.3, 1) 420ms;
+}
+
+.setup-front { opacity: 0.42; transition: opacity 200ms; }
+.setup-front:is(:hover, :focus-visible) { opacity: 0.85; }
+.setup-front.is-on { opacity: 1; background: color-mix(in srgb, var(--color-foreground) 9%, transparent); }
+
+/* How long a server stays in the picture. */
+@keyframes setup-time { from { transform: translateX(-100%); } to { transform: none; } }
+.setup-time { animation: setup-time 9s linear both; }
+.setup-time[data-running="false"] { animation-play-state: paused; }
+
+.setup-speed {
+  font-size: clamp(0.65625rem, calc(var(--part-width, 60px) * 0.24), 0.9375rem);
+  padding-inline: 0.3em;
+}
+
+/* A step comes in from below, piece by piece. `setup-pieces` is a list inside it, and the logo of
+   the welcome page flies to `setup-tile` by itself. */
+@keyframes setup-rise { from { opacity: 0; transform: translateY(1.25rem); } }
+.setup-step > :not(.setup-pieces, .setup-tile),
+.setup-pieces > * {
+  animation: setup-rise 620ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation-delay: calc(var(--wait, 0ms) + var(--n, 0) * 55ms);
+}
+.setup-step > :nth-child(2) { --n: 1; }
+.setup-step > :nth-child(3) { --n: 2; }
+.setup-step > :nth-child(4) { --n: 8; }
+.setup-pieces > :nth-child(1) { --n: 3; }
+.setup-pieces > :nth-child(2) { --n: 4; }
+.setup-pieces > :nth-child(3) { --n: 5; }
+.setup-pieces > :nth-child(n + 4) { --n: 6; }
+
+@media (prefers-reduced-motion: reduce) {
+  .setup-welcome,
+  .setup-comes,
+  .setup-word,
+  .setup-chrome,
+  .setup-picker,
+  .setup-front { transition: none !important; }
+  .setup-step > *,
+  .setup-pieces > * { animation: none !important; }
+}

@@ -26,7 +26,7 @@ from datetime import datetime, timedelta
 
 import backend.core.crypto as crypto_mod
 import backend.main as main_mod
-from backend.core.ipmi_service import FanWriteResult
+from backend.core.ipmi_service import FanWriteResult, IPMIService
 from backend.modules import ModuleContext, get_ctx, set_ctx
 from backend.modules.fanpilot import tasks as fp_tasks
 
@@ -46,6 +46,9 @@ class _FakeIPMI:
         self.speed_calls: list[dict] = []
         self._mode_result = mode_result or FanWriteResult(True, "ok", None, "")
         self._speed_result = speed_result or FanWriteResult(True, "ok", None, "")
+
+    set_fans = IPMIService.set_fans  # one command after the other
+    hurry = IPMIService.hurry
 
     async def set_fan_mode(self, host, user, password, manual, vendor="dell"):
         self.mode_calls.append({"manual": manual, "vendor": vendor})
@@ -78,11 +81,12 @@ class _FakeDB:
         self._config[key] = value
 
     async def fetchall(self, sql, params=()):
-        # The only fetchall the resume helper issues is the intent-row SELECT.
+        if "FROM fan_layouts" in sql:
+            return []  # no fan recognition was interrupted
         return list(self._intent_rows)
 
     async def fetchone(self, sql, params=()):
-        return None
+        return next((r for r in self._intent_rows if r["id"] == params[0]), None)
 
     async def execute(self, sql, params=()):
         self.executed.append((sql, params))
@@ -97,7 +101,7 @@ class _FakeWS:
     def __init__(self) -> None:
         self.alerts: list[dict] = []
 
-    async def broadcast_alert(self, server_id, severity, sensor, message, value):
+    async def broadcast_alert(self, server_id, severity, sensor, message, value, **_words):
         self.alerts.append({"server_id": server_id, "severity": severity, "value": value})
 
 

@@ -58,7 +58,7 @@ export function WidgetErrorFallback({ error }: { error?: Error | null }) {
     <div className="flex h-full flex-col items-center justify-center gap-1 text-xs text-danger">
       <span>{i18n.t("error.widgetError")}</span>
       {error?.message && (
-        <span className="max-w-full truncate px-2 text-[10px] text-danger/70">{error.message}</span>
+        <span className="max-w-full truncate px-2 text-2xs text-danger/70">{error.message}</span>
       )}
     </div>
   );

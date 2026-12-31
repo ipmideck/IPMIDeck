@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from pydantic import AfterValidator, BaseModel
 
 from backend.core.auth import require_auth
 from backend.core.i18n import get_lang, t
@@ -28,7 +31,7 @@ def _set_session_cookie(response: Response, request: Request, token: str, max_ag
         key="session",
         value=token,
         httponly=True,
-        samesite="lax",
+        samesite="strict",
         max_age=max_age,
         secure=request.url.scheme == "https",
     )
@@ -39,14 +42,20 @@ class LoginRequest(BaseModel):
     password: str
 
 
+# Stored without the spaces around it: the session made for it must name the same user.
+NewUsername = Annotated[str, AfterValidator(str.strip)]
+
+
 class SetupRequest(BaseModel):
-    username: str
+    username: NewUsername
     password: str
 
 
 class ConfigureRequest(BaseModel):
-    username: str
-    password: str
+    # Left out, the account keeps the name or the password it has. An empty text is not the
+    # same thing: it is a blank name or password, and it is refused.
+    username: NewUsername | None = None
+    password: str | None = None
     # SEC-05 (F6/F10): required whenever an account already exists — including on an
     # auth-DISABLED instance, which is the F10 window. Optional only at genuine first
     # run (no account), where there is no password to prove knowledge of.
@@ -58,7 +67,7 @@ class ToggleRequest(BaseModel):
     # Required when disabling an ACTIVE login (auth_enabled AND has_user). Used as a
     # second-factor intent confirmation — see /toggle. Optional during first-run
     # skip-at-setup (no user yet) and ignored for enable (which is refused here
-    # anyway; enable goes through /configure with fresh credentials).
+    # anyway; enable goes through /configure).
     current_password: str | None = None
 
 
@@ -76,12 +85,34 @@ async def _require_session_if_active(request: Request, auth) -> None:
             raise HTTPException(status_code=401, detail={"error": "unauthorized"})
 
 
+def _request_source(request: Request) -> str:
+    """Identify the caller for rate-limiting purposes.
+
+    `request.client` can be absent under some transports, in which case everything
+    collapses into one bucket — the conservative direction.
+    """
+    return getattr(getattr(request, "client", None), "host", None) or "unknown"
+
+
+async def _within_attempt_rate(request: Request, auth) -> bool:
+    """Claim a slot for a request that is about to verify a password."""
+    return await auth.consume_attempt_slot(_request_source(request))
+
+
 @router.get("/me")
 async def get_me(request: Request):
     from backend.main import auth
     has_user = await auth.has_user()
     if not await auth.is_auth_enabled():
-        return {"authenticated": True, "username": "local", "auth_enabled": False, "has_user": has_user}
+        # The page that turns the login on says which name it will ask for.
+        row = await auth.db.fetchone("SELECT username FROM users LIMIT 1")
+        return {
+            "authenticated": True,
+            "username": "local",
+            "auth_enabled": False,
+            "has_user": has_user,
+            "account": row["username"] if row else None,
+        }
     token = request.cookies.get("session")
     username = await auth.verify_session_token_async(token) if token else None
     # REVIEWS #7: mirror require_auth — a token whose subject is no longer the current
@@ -100,38 +131,66 @@ async def get_me(request: Request):
 async def login(body: LoginRequest, request: Request, response: Response, lang: str = Depends(get_lang)):
     """Authenticate and issue session cookie.
 
-    SEC-03 lockout flow (D-03):
-    1. Pre-check: if user is currently locked out → return generic message (D-04).
-    2. verify_password → if False → record_failure → if NOW locked, return generic
-       message; otherwise return 'Invalid credentials'.
-    3. Success → reset_failures, then issue session cookie.
+    The password is verified FIRST and the lockout is consulted only on the failure
+    path. Checking the lockout before verifying would let anyone lock the operator
+    out of their own instance: the counter is keyed on a username supplied by the
+    caller, so burning a handful of attempts on a guessed name was enough to have
+    the CORRECT password refused for the whole lockout window. A valid credential is
+    never rejected by the lockout, and the throttle is the per-source attempt cap applied
+    above — which nothing the caller supplies can aim at somebody else — with the
+    bcrypt comparison as its floor. The cap does refuse a correct password once the
+    source has used its window: counting every attempt is what stops it being a password
+    oracle. "Source" is the client address as uvicorn reports it, so behind a reverse
+    proxy that is not listed in forwarded_allow_ips every client shares one source.
 
-    D-04: error messages MUST NOT reveal whether the username exists or when the
-    lockout expires.
+    A failed attempt answers HTTP 401 rather than 200, so caches, proxies and
+    scripted clients can tell an authentication failure from a success without
+    parsing the body. JSONResponse is used instead of HTTPException to keep the body
+    shape (`{"success": false, "error": ...}`) that existing callers already read.
+
+    Error messages must not reveal whether the username exists or when the lockout
+    expires.
     """
     from backend.main import auth
 
     if not await auth.is_auth_enabled():
         return {"success": True, "message": "Auth disabled"}
 
-    # 1. Pre-check lockout BEFORE attempting password verify (avoids leaking timing).
-    if await auth.check_lockout(body.username):
-        return {"success": False, "error": t("too_many_attempts", lang)}
+    # Cap the rate from this source before anything else. Deliberately the SAME answer the
+    # account lockout gives — status AND message: a distinct one would tell an observer which
+    # of the two fired, and "that account is locked" reveals the account exists. 401 rather
+    # than 200 because a throttled attempt is a refused one, and this endpoint's contract is
+    # that a caller can tell success from failure by the status code alone. The other two
+    # rate-capped paths keep their 200 + success:false shape, which is what their own
+    # neighbouring failures return.
+    if not await _within_attempt_rate(request, auth):
+        return JSONResponse(
+            status_code=401,
+            content={"success": False, "error": t("too_many_attempts", lang)},
+        )
 
-    # 2. Verify password.
-    if not await auth.verify_password(body.username, body.password):
-        await auth.record_failure(body.username)
-        # If this failure pushed us into lockout, return the generic message
-        # (Pitfall #3: must not leak that this specific attempt was the trigger).
-        if await auth.check_lockout(body.username):
-            return {"success": False, "error": t("too_many_attempts", lang)}
-        return {"success": False, "error": t("invalid_credentials", lang)}
+    # Typed with the same spaces as at setup, it is the same name. An account made before names
+    # were stored without them keeps its own, so the name as typed comes first.
+    username = body.username
+    if not await auth.db.fetchone("SELECT 1 FROM users WHERE username = ?", (username,)):
+        username = username.strip()
 
-    # 3. Success: clear any prior failure counter, issue session.
-    await auth.reset_failures(body.username)
-    token = await auth.create_session_token_async(body.username)
+    if not await auth.verify_password(username, body.password):
+        await auth.record_failure(username)
+        # A failure that crosses the threshold must not be announced as the trigger:
+        # the generic lockout text is identical to the one a later attempt receives.
+        error = (
+            t("too_many_attempts", lang)
+            if await auth.check_lockout(username)
+            else t("invalid_credentials", lang)
+        )
+        return JSONResponse(status_code=401, content={"success": False, "error": error})
+
+    # Success: clear any prior failure counter, issue session.
+    await auth.reset_failures(username)
+    token = await auth.create_session_token_async(username)
     _set_session_cookie(response, request, token, auth.session_expiry_seconds)
-    return {"success": True, "username": body.username}
+    return {"success": True, "username": username}
 
 
 @router.post("/logout", dependencies=[Depends(require_auth)])
@@ -157,7 +216,10 @@ async def setup(body: SetupRequest, request: Request, response: Response, lang: 
     from backend.main import auth
     if await auth.has_user():
         return {"success": False, "error": t("user_already_exists", lang)}
-    await auth.create_user(body.username, body.password)
+    try:
+        await auth.create_user(body.username, body.password)
+    except ValueError as e:
+        return {"success": False, "error": t(str(e), lang)}
     await auth.set_auth_enabled(True)
     token = await auth.create_session_token_async(body.username)
     _set_session_cookie(response, request, token, auth.session_expiry_seconds)
@@ -165,8 +227,16 @@ async def setup(body: SetupRequest, request: Request, response: Response, lang: 
 
 
 @router.post("/configure")
-async def configure_auth(body: ConfigureRequest, request: Request, response: Response):
-    """D-09/D-13: set fresh credentials AND enable auth atomically (overwrite-on-enable).
+async def configure_auth(
+    body: ConfigureRequest,
+    request: Request,
+    response: Response,
+    lang: str = Depends(get_lang),
+):
+    """Turn the login on, with the account that exists or with new credentials.
+
+    An existing account needs its current password and nothing else: a name or a password that
+    is left out stays as it is. Without an account both are required.
 
     REVIEWS #1: callable without a session only at bootstrap (auth disabled OR no user
     yet). Once auth is active for a real account, a valid session is required — this
@@ -190,9 +260,14 @@ async def configure_auth(body: ConfigureRequest, request: Request, response: Res
     from backend.main import auth
     await _require_session_if_active(request, auth)
 
+    username, password = body.username, body.password
     if await auth.has_user():
         if not body.current_password:
-            return {"success": False, "error": "Current password is required"}
+            return {"success": False, "error": t("current_password_required", lang)}
+        # Same unlimited-oracle shape as the disable path: this verifies a password with
+        # no per-account counter behind it, so the source rate is what bounds it.
+        if not await _within_attempt_rate(request, auth):
+            return {"success": False, "error": t("too_many_attempts", lang)}
         # On an auth-disabled instance there is no session to name the current user,
         # so fall back to the single stored account row (the users table is single-user).
         token = request.cookies.get("session")
@@ -203,16 +278,19 @@ async def configure_auth(body: ConfigureRequest, request: Request, response: Res
         if not current_username or not await auth.verify_password(
             current_username, body.current_password
         ):
-            return {"success": False, "error": "Incorrect password"}
+            return {"success": False, "error": t("incorrect_password", lang)}
+        # Earlier versions kept the spaces around a name; it is stored again without them.
+        username = current_username.strip() if username is None else username
+        password = body.current_password if password is None else password
 
     try:
-        await auth.replace_user(body.username, body.password)
+        await auth.replace_user(username or "", password or "")
     except ValueError as e:
-        return {"success": False, "error": str(e)}
+        return {"success": False, "error": t(str(e), lang)}
     await auth.set_auth_enabled(True)
-    token = await auth.create_session_token_async(body.username)
+    token = await auth.create_session_token_async(username)
     _set_session_cookie(response, request, token, auth.session_expiry_seconds)
-    return {"success": True, "username": body.username}
+    return {"success": True, "username": username}
 
 
 @router.get("/status")
@@ -228,10 +306,9 @@ async def auth_status():
 async def toggle_auth(body: ToggleRequest, request: Request, lang: str = Depends(get_lang)):
     """Disable auth (enabled:false). Enabling is REJECTED — use /configure.
 
-    REVIEWS #2: enabling auth always requires setting fresh credentials (D-09), so
-    /toggle {enabled:true} is refused here. This supersedes Phase 1 D-08's password-less
-    toggle-ON: stale stored credentials can no longer silently re-enable auth, and auth
-    can never be enabled with no user. For {enabled:false} we use the shared first-run-aware
+    Turning the login on takes a password (the current one, or the one of a new account), so
+    /toggle {enabled:true} is refused here: credentials nobody remembers can not come back in
+    silence and lock everyone out, and the login is never on with no account. For {enabled:false} we use the shared first-run-aware
     helper: skip-at-setup (no user / auth off) works with no cookie (D-02); disabling an
     active login (auth_enabled AND has_user) still requires a valid session (Phase 1 D-08).
 
@@ -250,14 +327,15 @@ async def toggle_auth(body: ToggleRequest, request: Request, lang: str = Depends
 
     if await auth.has_user():
         if not body.current_password:
-            return {
-                "success": False,
-                "error": "Current password is required to disable authentication",
-            }
+            return {"success": False, "error": t("current_password_required", lang)}
+        # This path verifies a password, and until now did so with no rate limit and no
+        # per-account counter — an unlimited oracle for anyone holding a session.
+        if not await _within_attempt_rate(request, auth):
+            return {"success": False, "error": t("too_many_attempts", lang)}
         token = request.cookies.get("session")
         username = await auth.verify_session_token_async(token) if token else None
         if not username or not await auth.verify_password(username, body.current_password):
-            return {"success": False, "error": "Incorrect password"}
+            return {"success": False, "error": t("incorrect_password", lang)}
 
     await auth.set_auth_enabled(False)
     return {"success": True, "auth_enabled": False}

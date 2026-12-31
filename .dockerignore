@@ -7,6 +7,8 @@
 !pyproject.toml
 !backend
 !frontend
+!docker-entrypoint.sh
+!docker-healthcheck.py
 
 # --- strip cruft from inside the re-included trees (last match wins) ---
 **/__pycache__
@@ -15,4 +17,4 @@ frontend/node_modules
 frontend/dist
 frontend/coverage
 # NOTE: backend/static is intentionally KEPT (do not exclude) — see RESEARCH Pitfall 6.
-# The wheel's package-data needs it; the multi-stage build overwrites the served copy anyway.
+# The Dockerfile replaces it with a fresh build before it installs the package.

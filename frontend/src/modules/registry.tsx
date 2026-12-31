@@ -8,28 +8,47 @@
  * the action buttons out of the way of drag/resize controls.
  */
 
+import { lazy, Suspense } from "react";
+import { InsideHeaderActions, InsideLoading } from "@/modules/rack/InsideHeaderActions";
+import type { InsideView } from "@/modules/rack/insidePlaces";
 import { MetricWidget } from "@/modules/sensors/widgets/MetricWidget";
 import { SensorChart, SensorChartHeaderActions } from "@/modules/sensors/widgets/SensorChart";
-import { VoltagesWidget } from "@/modules/sensors/widgets/VoltagesWidget";
+import { VoltagesWidget, VoltagesHeaderActions, type VoltagesView } from "@/modules/sensors/widgets/VoltagesWidget";
+import { ServersHeaderActions, ServersWidget } from "@/modules/sensors/widgets/ServersWidget";
+import { RecentEventsWidget, RecentEventsHeaderActions } from "@/modules/sel/widgets/RecentEventsWidget";
 import { PowerStatusWidget } from "@/modules/power/widgets/PowerStatusWidget";
 import { PowerControlsWidget, PowerControlsHeaderActions } from "@/modules/power/widgets/PowerControlsWidget";
 import { PowerStatsWidget, PowerStatsHeaderActions } from "@/modules/power/widgets/PowerStatsWidget";
 import { EnergyCostWidget, EnergyCostHeaderActions } from "@/modules/power/widgets/EnergyCostWidget";
 import { PsuRedundancyWidget } from "@/modules/power/widgets/PsuRedundancyWidget";
 import { FanPilotStatusWidget } from "@/modules/fanpilot/widgets/FanPilotStatusWidget";
+import { CHART_TYPE_LABEL, type ChartType } from "@/modules/sensors/sensorUtils";
 import type { WidgetLayout } from "@/stores/layout-store";
 import { useModuleStore } from "@/stores/module-store";
 import i18n from "@/i18n";
+import { moduleName } from "@/lib/moduleNames";
 import type { TFunction } from "i18next";
-import type { LucideIcon } from "lucide-react";
-import { PowerOff, LayoutGrid as LayoutGridIcon, LineChart as LineChartIcon, Thermometer, Fan, Zap } from "lucide-react";
+import { PowerOff } from "lucide-react";
+
+/** Its drawings are heavy: only a dashboard that has it loads them. */
+const InsideWidget = lazy(() => import("@/modules/rack/InsideWidget"));
+
+interface Size {
+  w: number;
+  h: number;
+}
+
+/** Persist a widget-config change (e.g. MetricWidget sensor selection), with a new size if it needs
+ *  one. Wired by WidgetGrid. */
+export type ConfigChange = (config: Record<string, unknown>, size?: Size) => void;
 
 interface WidgetProps {
   serverId: string;
   config?: Record<string, unknown>;
-  /** Persist a widget-config change (e.g. MetricWidget sensor selection). Wired by WidgetGrid. */
-  onConfigChange?: (config: Record<string, unknown>) => void;
+  onConfigChange?: ConfigChange;
 }
+
+const INSIDE_SIZE: Record<InsideView, Size> = { horizontal: { w: 4, h: 4 }, vertical: { w: 2, h: 5 } };
 
 /** Result of rendering a widget: body fills the card content area; optional
  *  headerActions render in the card title bar between the title and the
@@ -39,7 +58,7 @@ export interface WidgetRenderResult {
   headerActions?: React.ReactNode;
 }
 
-const WIDGET_MAP: Record<
+export const WIDGET_MAP: Record<
   string,
   (props: WidgetProps & { layout: WidgetLayout }) => WidgetRenderResult
 > = {
@@ -88,16 +107,46 @@ const WIDGET_MAP: Record<
       ),
     };
   },
-  "sensors-voltages": ({ serverId, config, onConfigChange }) => ({
-    body: (
-      <VoltagesWidget
-        serverId={serverId}
-        hiddenSensors={(config?.hiddenSensors as string[]) || undefined}
-        onHiddenChange={
-          onConfigChange ? (hidden) => onConfigChange({ hiddenSensors: hidden }) : undefined
-        }
-      />
-    ),
+  "sensors-voltages": ({ serverId, config, onConfigChange }) => {
+    const props = {
+      serverId,
+      hiddenSensors: (config?.hiddenSensors as string[]) || undefined,
+      onHiddenChange: onConfigChange
+        ? (hidden: string[]) => onConfigChange({ hiddenSensors: hidden })
+        : undefined,
+      view: (config?.view as VoltagesView) || "list",
+      onViewChange: onConfigChange
+        ? (view: VoltagesView) => onConfigChange({ view })
+        : undefined,
+    };
+    return { body: <VoltagesWidget {...props} />, headerActions: <VoltagesHeaderActions {...props} /> };
+  },
+  "sensors-servers": () => ({ body: <ServersWidget />, headerActions: <ServersHeaderActions /> }),
+  "sensors-inside": ({ serverId, config, layout, onConfigChange }) => {
+    const view: InsideView = config?.view === "vertical" ? "vertical" : "horizontal";
+    const upright = layout.h > layout.w;
+    return {
+      body: (
+        <Suspense fallback={<InsideLoading />}>
+          <InsideWidget serverId={serverId} view={view} />
+        </Suspense>
+      ),
+      headerActions: (
+        <InsideHeaderActions
+          serverId={serverId}
+          view={view}
+          onViewChange={
+            onConfigChange &&
+            // A server standing in a wide card would be tiny, and the other way round.
+            ((next) => onConfigChange({ view: next }, upright === (next === "vertical") ? undefined : INSIDE_SIZE[next]))
+          }
+        />
+      ),
+    };
+  },
+  "sel-recent": ({ serverId }) => ({
+    body: <RecentEventsWidget serverId={serverId} />,
+    headerActions: <RecentEventsHeaderActions serverId={serverId} />,
   }),
   "power-status": ({ serverId }) => ({
     body: <PowerStatusWidget serverId={serverId} />,
@@ -146,22 +195,29 @@ const WIDGET_MAP: Record<
   }),
 };
 
-export const SUPPORTED_WIDGET_IDS = new Set(Object.keys(WIDGET_MAP));
+/** Widgets about every server at once: no server to choose, and no server colour on the card. */
+export const ALL_SERVERS_WIDGET_IDS = new Set(["sensors-servers"]);
 
-export function isWidgetSupported(widgetId: string): boolean {
-  return SUPPORTED_WIDGET_IDS.has(widgetId);
+/** The rows of a widget as wide as the page, for a page that narrow. */
+export function phoneRows({ widget_id, h, config }: WidgetLayout, width = 360): number {
+  // The buttons of the power controls are finger-sized on a phone.
+  if (widget_id === "power-controls") return h + 1;
+  // A server lying down is as tall as the width allows: with more rows it would float in the middle.
+  if (widget_id === "sensors-inside" && config?.view !== "vertical")
+    return Math.min(h, Math.ceil((width / 1.75 + 52) / 136));
+  return h;
 }
 
 export function renderWidget(
   layout: WidgetLayout,
   defaultServerId: string,
-  onConfigChange?: (config: Record<string, unknown>) => void
+  onConfigChange?: ConfigChange
 ): WidgetRenderResult {
   const renderer = WIDGET_MAP[layout.widget_id];
   if (!renderer) {
     return {
       body: (
-        <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+        <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
           {i18n.t("widget.unknownWidget", { id: layout.widget_id })}
         </div>
       ),
@@ -180,7 +236,9 @@ function DisabledPlaceholder({ moduleId }: { moduleId: string }) {
       <PowerOff className="mb-2 h-5 w-5" />
       <p>{i18n.t("widget.moduleDisabled")}</p>
       <p className="mt-1 text-xs">
-        {i18n.t("widget.moduleDisabledHint", { module: moduleId })}
+        {i18n.t("widget.moduleDisabledHint", {
+          module: moduleName(i18n.t, moduleId, moduleId),
+        })}
       </p>
     </div>
   );
@@ -198,7 +256,7 @@ function DisabledPlaceholder({ moduleId }: { moduleId: string }) {
 export function useWidgetRender(
   layout: WidgetLayout,
   defaultServerId: string,
-  onConfigChange?: (config: Record<string, unknown>) => void
+  onConfigChange?: ConfigChange
 ): WidgetRenderResult {
   const enabled = useModuleStore((s) => s.isEnabled(layout.module_id));
   if (!enabled) {
@@ -212,10 +270,11 @@ export function getWidgetTitle(layout: WidgetLayout, t: TFunction): string {
   // translated generic. The chart "type" is an app-defined axis, translated below.
   const titles: Record<string, string> = {
     "sensors-metric": (layout.config?.sensor as string) || t("widget.titleSensor"),
-    "sensors-chart": t("widget.titleChart", {
-      type: (layout.config?.type as string) || t("widget.titleChartDefault"),
-    }),
+    "sensors-chart": t(CHART_TYPE_LABEL[(layout.config?.type as ChartType) ?? "temperature"]),
     "sensors-voltages": t("widget.titleVoltages"),
+    "sensors-servers": t("widget.titleAllServers"),
+    "sensors-inside": t("widget.titleInside"),
+    "sel-recent": t("widget.titleRecentEvents"),
     "power-status": t("widget.titlePower"),
     "power-controls": t("widget.titlePowerControl"),
     "power-stats": t("widget.titlePowerStats"),
@@ -227,85 +286,65 @@ export function getWidgetTitle(layout: WidgetLayout, t: TFunction): string {
   return titles[layout.widget_id] || layout.widget_id;
 }
 
-/* ------------------------------------------------------------------ */
-/*  Multi-view registry — drives the WidgetCatalog inline view picker  */
-/* ------------------------------------------------------------------ */
-
-export interface ViewOption {
-  /** Used as React key. Also used as a single-field config patch (`{view: value}`)
-   *  when `config` is omitted — preserves backward compatibility with widgets that
-   *  only differ on a single `view` axis (e.g. power-controls compact vs chart). */
-  value: string;
-  /** i18n keys for the picker label/description — resolved via t() at the WidgetCatalog callsite. */
-  labelKey: string;
-  descKey: string;
-  icon?: LucideIcon;
-  /** Optional explicit config patch merged into the new widget's config. When set,
-   *  replaces the implicit `{view: value}` mapping — used by widgets that need to
-   *  pick more than one config field at add time (e.g. sensors-chart needs both
-   *  `type` and `view`). */
+/** What can be added: every widget, once for each of its views. */
+export interface WidgetOffer {
+  id: string;
+  /** What makes this view. */
   config?: Record<string, unknown>;
+  /** Says what this view shows; without it, the text about the widget does. */
+  descKey?: string;
+  /** Without it, the size the backend gives the widget. */
+  size?: Size;
 }
 
-/**
- * Widgets that support more than one view. The catalog uses this to show an
- * inline view-picker CTA when the user clicks the widget to add it. Widgets
- * NOT listed here add immediately with no extra step.
- */
-export const WIDGET_VIEWS: Record<string, ViewOption[]> = {
-  "power-controls": [
-    {
-      value: "compact",
-      labelKey: "widget.viewCompact",
-      descKey: "widget.viewCompactDesc",
-      icon: LayoutGridIcon,
-    },
-    {
-      value: "chart",
-      labelKey: "widget.viewLiveChart",
-      descKey: "widget.viewLiveChartDesc",
-      icon: LineChartIcon,
-    },
-  ],
-  // Sensor Chart has TWO axes:
-  //   - type: temperature | fan | power (what the chart shows)
-  //   - view: chart | cards   (how it's rendered — cards are fan-only animation)
-  // We expose the meaningful combinations as four picker options so the user
-  // can add a fan chart directly from the catalog (previously the catalog only
-  // wrote type=temperature, leaving fan/power charts un-addable from the UI).
-  "sensors-chart": [
-    {
-      value: "temperature",
-      labelKey: "widget.viewTemperature",
-      descKey: "widget.viewTemperatureDesc",
-      icon: Thermometer,
-      config: { type: "temperature", view: "chart" },
-    },
-    {
-      value: "fan-chart",
-      labelKey: "widget.viewFanChart",
-      descKey: "widget.viewFanChartDesc",
-      icon: LineChartIcon,
-      config: { type: "fan", view: "chart" },
-    },
-    {
-      value: "fan-cards",
-      labelKey: "widget.viewFanCards",
-      descKey: "widget.viewFanCardsDesc",
-      icon: Fan,
-      config: { type: "fan", view: "cards" },
-    },
-    {
-      value: "power",
-      labelKey: "widget.viewPower",
-      descKey: "widget.viewPowerDesc",
-      icon: Zap,
-      config: { type: "power", view: "chart" },
-    },
-  ],
-};
-
-/** First view = default — what gets written if the user picks "Compact"/etc. */
-export function getDefaultView(widgetId: string): string | undefined {
-  return WIDGET_VIEWS[widgetId]?.[0]?.value;
-}
+/** What to look for it under, in the order shown. */
+export const WIDGET_GROUPS: { nameKey: string; offers: WidgetOffer[] }[] = [
+  {
+    nameKey: "widget.serversName",
+    offers: [
+      { id: "sensors-inside" },
+      { id: "sensors-inside", config: { view: "vertical" }, descKey: "widget.viewInsideVerticalDesc", size: INSIDE_SIZE.vertical },
+      { id: "sensors-servers" },
+      { id: "sel-recent" },
+    ],
+  },
+  {
+    nameKey: "widget.viewTemperature",
+    offers: [
+      { id: "sensors-chart", config: { type: "temperature", view: "chart" }, descKey: "widget.viewTemperatureDesc" },
+      { id: "sensors-metric" },
+    ],
+  },
+  {
+    nameKey: "widget.titleFans",
+    offers: [
+      { id: "sensors-chart", config: { type: "fan", view: "cards" }, descKey: "widget.viewFanCardsDesc" },
+      { id: "sensors-chart", config: { type: "fan", view: "chart" }, descKey: "widget.viewFanChartDesc" },
+      { id: "fanpilot-status" },
+    ],
+  },
+  {
+    nameKey: "widget.titlePower",
+    offers: [
+      { id: "power-controls", config: { view: "compact" }, descKey: "widget.viewCompactDesc" },
+      { id: "power-controls", config: { view: "chart" }, descKey: "widget.viewLiveChartDesc" },
+      { id: "power-psu-redundancy" },
+      { id: "power-status" },
+    ],
+  },
+  {
+    nameKey: "power.powerDraw",
+    offers: [
+      { id: "sensors-chart", config: { type: "power", view: "chart" }, descKey: "widget.viewPowerDesc" },
+      { id: "power-stats" },
+      { id: "power-energy-cost" },
+    ],
+  },
+  {
+    nameKey: "widget.titleVoltages",
+    offers: [
+      { id: "sensors-voltages", config: { view: "list" }, descKey: "widget.viewVoltageListDesc" },
+      { id: "sensors-voltages", config: { view: "chart" }, descKey: "widget.viewVoltageChartDesc" },
+    ],
+  },
+];

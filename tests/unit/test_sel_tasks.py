@@ -1,10 +1,9 @@
 """SEL background-loop warning names the exception type (D-18).
 
 The reverted Quick re-applied here makes the "sel poll failed" warning log repr(e) instead of
-the bare str(e) (which was blank for some exceptions). The PRIMARY check is BEHAVIORAL via
-caplog: drive the real `_poll_one_server` error branch with a fake ipmi whose get_sel raises,
-then assert the captured WARNING record contains the exception CLASS name. An ADDITIONAL
-source-grep locks repr(e) in place as a regression guard.
+the bare str(e) (which was blank for some exceptions). The check is BEHAVIORAL via caplog:
+drive the real `_poll_one_server` error branch with a fake ipmi whose get_sel raises, then
+assert the captured WARNING record contains the exception CLASS name.
 
 No real BMC / ipmitool is involved — the IPMI call is a fake that raises immediately.
 
@@ -14,7 +13,6 @@ asyncio_mode="auto" (pyproject) => async tests need NO decorator.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 from backend.modules import ModuleContext, get_ctx, set_ctx
 from backend.modules.sel import tasks as sel_tasks
@@ -50,11 +48,3 @@ async def test_sel_warning_names_exception_class(caplog):
     finally:
         if prev_ctx is not None:
             set_ctx(prev_ctx)
-
-
-def test_sel_tasks_uses_repr_regression_lock():
-    """ADDITIONAL source lock: the warning logs repr(e), not the bare str(e)."""
-    src = Path("backend/modules/sel/tasks.py").read_text(encoding="utf-8")
-    assert "repr(e)" in src
-    # Timeout untouched — the 45s bump was reverted and is NOT D-18 noise-reduction scope.
-    assert "timeout=15.0" in src

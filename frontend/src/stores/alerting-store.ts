@@ -37,7 +37,7 @@ export const useAlertingStore = create<AlertingStore>((set, getState) => ({
         hydrated: true,
       });
     } catch {
-      set({ hydrated: true });
+      /* asked again at the next login or reload */
     }
   },
   enable: async () => {

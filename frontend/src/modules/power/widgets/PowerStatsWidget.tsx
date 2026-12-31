@@ -1,7 +1,7 @@
 import { Zap, WifiOff, Settings, Download } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
-import { cn } from "@/lib/utils";
+import { cn, HEADER_ICON_BUTTON } from "@/lib/utils";
 import { useBackendOnline } from "@/stores/connection-store";
 import { useServerStore } from "@/stores/server-store";
 import { useCurrencyStore } from "@/stores/currency-store";
@@ -30,9 +30,9 @@ export function PowerStatsHeaderActions({ serverId }: { serverId: string }) {
       disabled={!sensorName}
       aria-label={t("widget.exportCsv")}
       title={t("widget.exportCsv")}
-      className="rounded-md p-1 text-muted-foreground min-h-9 md:min-h-7 hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+      className={HEADER_ICON_BUTTON}
     >
-      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+      <Download className="h-4 w-4" aria-hidden="true" />
     </button>
   );
 }
@@ -71,13 +71,13 @@ export function PowerStatsWidget({ serverId }: PowerStatsWidgetProps) {
           <span className="font-mono text-xl font-bold tabular-nums">
             {online && live != null ? Math.round(live) : "—"}
           </span>
-          <span className="text-xs text-muted-foreground">{unit}</span>
-          <span className="ml-1 text-[10px] uppercase tracking-wider text-muted-foreground">
+          <span className="text-sm text-muted-foreground">{unit}</span>
+          <span className="ml-1 text-xs text-muted-foreground">
             {t("power.powerDraw")}
           </span>
         </div>
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <div className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
             <span>{t("power.min")} <span className="font-mono text-sm text-foreground">{online && min != null ? `${Math.round(min)} ${unit}` : "—"}</span></span>
             <span>{t("power.max")} <span className="font-mono text-sm text-foreground">{online && max != null ? `${Math.round(max)} ${unit}` : "—"}</span></span>
             <span>{t("power.total")} <span className="font-mono text-sm text-foreground">{online ? formatKwh(totalWh) : "—"}</span></span>
@@ -86,8 +86,8 @@ export function PowerStatsWidget({ serverId }: PowerStatsWidgetProps) {
               never navigate to /settings#server-undefined-cost. */}
           {server == null ? null : (
             server.cost_per_kwh != null ? (
-              <div className="flex items-baseline gap-2 text-xs text-muted-foreground">
-                <span className="w-10 uppercase tracking-wider text-[10px]">{t("power.cost")}</span>
+              <div className="text-xs text-muted-foreground">
+                {t("power.cost")}{" "}
                 <span className="font-mono text-sm text-foreground tabular-nums">
                   {online ? formatCurrency((totalWh / 1000) * server.cost_per_kwh, currency, locale) : "—"}
                 </span>
@@ -112,7 +112,7 @@ export function PowerStatsWidget({ serverId }: PowerStatsWidgetProps) {
         <PowerLiveChart serverId={serverId} sensorName={sensorName} />
         {!online && (
           <div className="pointer-events-none absolute bottom-1 left-1">
-            <div className="flex items-center gap-1.5 rounded-md border border-danger/30 bg-card/95 px-2 py-0.5 text-[10px] font-medium text-danger shadow">
+            <div className="flex items-center gap-1.5 rounded-md border border-danger/30 bg-card/95 px-2 py-0.5 text-2xs font-medium text-danger shadow">
               <WifiOff className="h-3 w-3" />
               {t("power.disconnected")}
             </div>

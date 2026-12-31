@@ -43,6 +43,31 @@ export function sensorNamesForType(
     .sort(naturalCompare);
 }
 
+/** The temperature of each processor, by its number. Memory and regulators next to it are not it. */
+export function processorSensors(readings: Record<string, SensorReading> | undefined): Map<number, string> {
+  const found = new Map<number, string>();
+  for (const name of sensorNamesForType(readings, "temperature")) {
+    const match = /(?:cpu|proc(?:essor)?)[\s_#-]*(\d*)/i.exec(name);
+    if (!match || /dimm|mem|vrm|\bvr\b|pch|vcc|max/i.test(name)) continue;
+    const number = Number(match[1] || 1);
+    if (!found.has(number)) found.set(number, name);
+  }
+  // Some servers count from 0.
+  return found.has(0) ? new Map([...found].map(([number, name]) => [number + 1, name])) : found;
+}
+
+/** The unit as people write it: the backend stores degrees as a bare "C". */
+export function unitLabel(unit: string | undefined): string {
+  return unit === "C" ? "°C" : (unit ?? "");
+}
+
+/** i18n key naming what a chart shows. */
+export const CHART_TYPE_LABEL: Record<ChartType, string> = {
+  temperature: "widget.viewTemperature",
+  fan: "widget.titleFans",
+  power: "power.powerDraw",
+};
+
 /** Natural sort so "Fan2" < "Fan10" and "Temp" < "Temp (2)". */
 export function naturalCompare(a: string, b: string): number {
   // Singleton import (not a locale parameter) is intentional: naturalCompare is used as a

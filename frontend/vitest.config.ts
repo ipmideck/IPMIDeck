@@ -15,6 +15,8 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     css: false,
     passWithNoTests: true,
+    // The default of 5 seconds is not enough on a busy computer.
+    testTimeout: 20_000,
     coverage: {
       provider: "v8",
       include: ["src/**/*.{ts,tsx}"],

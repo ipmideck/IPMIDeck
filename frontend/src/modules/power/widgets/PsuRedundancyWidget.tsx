@@ -4,6 +4,7 @@ import { CheckCircle2, AlertTriangle, XCircle } from "lucide-react";
 import { useSensorStore, type SensorReading } from "@/stores/sensor-store";
 import { useBackendOnline } from "@/stores/connection-store";
 import { naturalCompare } from "@/modules/sensors/sensorUtils";
+import { formatNumber } from "@/lib/number";
 import { cn } from "@/lib/utils";
 
 interface Props {
@@ -25,6 +26,7 @@ interface DetectedPSU {
   voltage: number | null;
   current: number | null;
   status: PSUStatus;
+  sensors: string[];
 }
 
 /**
@@ -51,39 +53,52 @@ function statusFromReading(status: string | undefined): PSUStatus {
   return "ok";
 }
 
-function detectPSUs(readings: Record<string, SensorReading> | undefined): DetectedPSU[] {
+export function detectPSUs(readings: Record<string, SensorReading> | undefined): DetectedPSU[] {
   if (!readings) return [];
   // Decision S: detect by sensor TYPE, never by name. Carry the name only for stable
   // natural ordering so the i-th voltage pairs with the i-th current (PSU1 V+A before
   // PSU2 V+A in SDR order).
   const named: NamedReading[] = Object.entries(readings).map(([name, r]) => ({ ...r, name }));
-  const voltages = named
-    .filter((s) => s.type === "voltage")
-    .sort((a, b) => naturalCompare(a.name, b.name));
   const currents = named
     .filter((s) => s.type === "current")
     .sort((a, b) => naturalCompare(a.name, b.name));
-  const count = Math.min(voltages.length, currents.length);
+  const allVoltages = named
+    .filter((s) => s.type === "voltage")
+    .sort((a, b) => naturalCompare(a.name, b.name));
+  // "Voltage 1" goes with "Current 1", and both are of power supply 1: with the first one dead,
+  // the second is still the second. Without this a board rail such as "12V", which sorts first,
+  // would be taken for the first power supply.
+  const number = (name: string) => name.match(/(\d+)\s*$/)?.[1];
+  const numbered = currents.flatMap((c, i) => {
+    const at = number(c.name);
+    const v = at && allVoltages.find(({ name }) => number(name) === at);
+    const again = currents.findIndex(({ name }) => number(name) === at) !== i;
+    return v && !again ? [{ v, c, at: Number(at) }] : [];
+  });
+  const pairs =
+    numbered.length > 0
+      ? numbered
+      : currents.slice(0, allVoltages.length).map((c, i) => ({ v: allVoltages[i], c, at: i + 1 }));
+  // Some servers count from 0.
+  const first = pairs.some(({ at }) => at === 0) ? 1 : 0;
   const psus: DetectedPSU[] = [];
-  for (let i = 0; i < count; i++) {
-    const v = voltages[i];
-    const c = currents[i];
-    const voltage = v?.value ?? null;
-    const current = c?.value ?? null;
+  for (const { v, c, at } of pairs) {
+    const voltage = v.value ?? null;
+    const current = c.value ?? null;
     let status: PSUStatus;
     if (voltage == null || current == null) {
       status = "missing";
     } else {
       // Worst-of-the-pair: a critical on either rail fails the PSU.
-      const vSt = statusFromReading(v?.status);
-      const cSt = statusFromReading(c?.status);
+      const vSt = statusFromReading(v.status);
+      const cSt = statusFromReading(c.status);
       status = vSt === "failed" || cSt === "failed"
         ? "failed"
         : vSt === "predictive" || cSt === "predictive"
           ? "predictive"
           : "ok";
     }
-    psus.push({ index: i + 1, voltage, current, status });
+    psus.push({ index: at + first, voltage, current, status, sensors: [v.name, c.name] });
   }
   return psus;
 }
@@ -105,7 +120,7 @@ export function PsuRedundancyWidget({ serverId, w, h }: Props) {
   // Empty state — Decision S: acceptable on the demo dataset (no PSU current sensors).
   if (psus.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-1 p-3 text-center">
+      <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
         <h3 className="text-sm font-semibold text-foreground">{t("widget.psuNoSensorsTitle")}</h3>
         <p className="text-xs text-muted-foreground">{t("widget.psuNoSensorsBody")}</p>
       </div>
@@ -139,9 +154,9 @@ export function PsuRedundancyWidget({ serverId, w, h }: Props) {
 
   if (isCompact) {
     return (
-      <div className={cn("flex h-full items-center justify-between gap-2 px-2 py-2", !online && "opacity-50 grayscale transition-[filter,opacity]")}>
+      <div className={cn("flex h-full items-center justify-between gap-2", !online && "opacity-50 grayscale transition-[filter,opacity]")}>
         <span className={pillClass} aria-label={`PSU: ${aggLabel}`}>
-          <Icon className="h-3 w-3" aria-hidden="true" />
+          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
           <span className="truncate max-w-[180px]">{aggLabel}</span>
         </span>
         <span className="text-xs tabular-nums text-muted-foreground">
@@ -152,14 +167,11 @@ export function PsuRedundancyWidget({ serverId, w, h }: Props) {
   }
 
   return (
-    <div className={cn("flex h-full flex-col gap-3 p-3", !online && "opacity-50 grayscale transition-[filter,opacity]")}>
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-foreground">{t("widget.titlePsuRedundancy")}</h3>
-        <span className={pillClass}>
-          <Icon className="h-3 w-3" aria-hidden="true" />
-          <span>{aggLabel}</span>
-        </span>
-      </div>
+    <div className={cn("flex h-full flex-col gap-2", !online && "opacity-50 grayscale transition-[filter,opacity]")}>
+      <span className={cn(pillClass, "self-start")}>
+        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+        {aggLabel}
+      </span>
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-2 overflow-y-auto md:grid-cols-2">
         {psus.map((psu) => {
           const wattage = psu.voltage != null && psu.current != null ? psu.voltage * psu.current : null;
@@ -186,7 +198,7 @@ export function PsuRedundancyWidget({ serverId, w, h }: Props) {
               </div>
               <div className="font-mono text-xs text-muted-foreground">
                 {psu.voltage != null ? `${psu.voltage.toFixed(0)} V` : "—"} ·{" "}
-                {psu.current != null ? `${psu.current.toFixed(2)} A` : "—"}
+                {psu.current != null ? `${formatNumber(psu.current, 2)} A` : "—"}
               </div>
               <div className="mt-0.5 font-mono text-xs text-muted-foreground">
                 {wattage != null ? `≈ ${wattage.toFixed(0)} W` : ""}

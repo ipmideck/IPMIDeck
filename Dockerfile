@@ -13,7 +13,7 @@ FROM python:3.11-slim
 # `docker build`; CI (docker/metadata-action + build-push-action, Plan 04) passes the real
 # values. Image TAGS are produced by metadata-action in CI, NOT written here (D-12). The
 # Python version INSIDE the image still resolves via attr: reading the copied branding.py
-# (the COPY backend/ + pip install . flow below is unchanged; no .git needed).
+# (no .git needed).
 ARG VERSION=0.0.0-dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="IPMIDeck" \
@@ -31,13 +31,22 @@ WORKDIR /app
 # Install Python dependencies
 COPY pyproject.toml ./
 COPY backend/ ./backend/
+
+# The frontend built above takes the place of the committed copy before the install, because the
+# app runs from the installed package.
+RUN rm -rf ./backend/static
+COPY --from=frontend /app/frontend/dist ./backend/static/
 RUN pip install --no-cache-dir .
 
-# Copy built frontend
-COPY --from=frontend /app/frontend/dist ./backend/static/
-
-# Create data directory
-RUN mkdir -p /data
+# Run as an unprivileged user rather than root. A fixed uid/gid keeps ownership predictable
+# for anyone bind-mounting a host directory. No USER directive: the entrypoint has to start
+# as root to adopt a data volume created by an older version of this image, and drops
+# privileges itself once that is done — see docker-entrypoint.sh.
+RUN groupadd --system --gid 1000 ipmideck && \
+    useradd --system --create-home --uid 1000 --gid 1000 ipmideck && \
+    mkdir -p /data && \
+    chown -R ipmideck:ipmideck /data /app
+ENV HOME=/home/ipmideck
 
 # Environment
 ENV IPMIDECK_DATA_DIR=/data
@@ -50,6 +59,10 @@ VOLUME ["/data"]
 STOPSIGNAL SIGTERM
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:3000/api/health')"
+    CMD python /usr/local/bin/docker-healthcheck.py
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "3000"]
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY docker-healthcheck.py /usr/local/bin/docker-healthcheck.py
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+
+CMD ["ipmideck", "--host", "0.0.0.0", "--port", "3000", "start"]

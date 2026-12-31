@@ -40,7 +40,7 @@ UPDATE POLICY:
 from __future__ import annotations
 
 # The pinned route SURFACE contract (verified live, post-lifespan, at Phase-6 tip b207817).
-# 58 HTTP (path, method) entries + the ("/ws", "") WebSocketRoute entry = 59 tuples.
+# 89 HTTP (path, method) entries + the ("/ws", "") WebSocketRoute entry = 90 tuples.
 # Methods are the explicitly-declared verbs (auto-added HEAD/OPTIONS excluded). Some paths
 # repeat with different methods (e.g. /api/servers GET+POST) — that is correct.
 EXPECTED = {
@@ -61,12 +61,32 @@ EXPECTED = {
     ("/api/dashboard/layout", "PUT"),
     ("/api/dashboard/widgets", "GET"),
     ("/api/health", "GET"),
+    # The settings page of the integrations, and below /api/v1 and /mcp what a key opens.
+    ("/api/integrations", "GET"),
+    ("/api/integrations", "PUT"),
+    ("/api/integrations/keys", "POST"),
+    ("/api/integrations/keys/{key_id}", "PUT"),
+    ("/api/integrations/keys/{key_id}", "DELETE"),
+    ("/api/v1/fan-profiles", "GET"),
+    ("/api/v1/servers", "GET"),
+    ("/api/v1/servers/{server}", "GET"),
+    ("/api/v1/servers/{server}/events", "GET"),
+    ("/api/v1/servers/{server}/history", "GET"),
+    ("/api/v1/servers/{server}/power", "POST"),
+    ("/api/v1/servers/{server}/fans", "POST"),
+    ("/mcp", "POST"),
+    ("/mcp", "GET"),
+    ("/mcp", "DELETE"),
     ("/api/logs", "GET"),
     ("/api/modules/fanpilot/profiles", "GET"),
     ("/api/modules/fanpilot/profiles", "POST"),
     ("/api/modules/fanpilot/profiles/{profile_id}", "DELETE"),
     ("/api/modules/fanpilot/profiles/{profile_id}", "GET"),
     ("/api/modules/fanpilot/profiles/{profile_id}", "PUT"),
+    # Fan groups: which fans can be told apart, and starting or stopping their recognition.
+    ("/api/modules/fanpilot/{server_id}/fans", "GET"),
+    ("/api/modules/fanpilot/{server_id}/fans/detect", "DELETE"),
+    ("/api/modules/fanpilot/{server_id}/fans/detect", "POST"),
     ("/api/modules/fanpilot/{server_id}/mode", "POST"),
     ("/api/modules/fanpilot/{server_id}/status", "GET"),
     ("/api/modules/fru/{server_id}", "GET"),
@@ -81,6 +101,11 @@ EXPECTED = {
     ("/api/modules/sensors/{server_id}/history", "GET"),
     ("/api/modules/sensors/{server_id}/latest", "GET"),
     ("/api/modules/sensors/{server_id}/types", "GET"),
+    ("/api/notifications/telegram", "DELETE"),
+    ("/api/notifications/telegram", "GET"),
+    ("/api/notifications/telegram", "PUT"),
+    ("/api/notifications/telegram/chats", "POST"),
+    ("/api/notifications/telegram/test", "POST"),
     ("/api/search", "GET"),
     ("/api/servers", "GET"),
     ("/api/servers", "POST"),
@@ -97,11 +122,24 @@ EXPECTED = {
     ("/api/system/energy-resets", "GET"),
     ("/api/system/gen-cert", "POST"),
     ("/api/system/history-csv", "GET"),
+    ("/api/system/https", "GET"),
     ("/api/system/https", "PUT"),
+    # Installs ipmitool when it is missing: auth required, refused with the login off or in demo.
+    ("/api/system/ipmitool/install", "POST"),
     ("/api/system/restore", "POST"),
     ("/api/system/retention-cleanup-now", "POST"),
     ("/api/system/retention-days", "GET"),
     ("/api/system/retention-days", "PUT"),
+    # The version history and the cached state are always present. The check, the consent and the
+    # install pair (which starts and follows an update asked for in the web UI) are registered
+    # during startup and only when the configuration permits it — the fixture boots with that
+    # permission on, which is the default, so all of them appear here.
+    ("/api/updates/changelog", "GET"),
+    ("/api/updates/check", "POST"),
+    ("/api/updates/consent", "PUT"),
+    ("/api/updates/install", "GET"),
+    ("/api/updates/install", "POST"),
+    ("/api/updates/state", "GET"),
     ("/ws", ""),  # WebSocketRoute: no .methods
 }
 
@@ -123,7 +161,7 @@ def _live_surface(app) -> set[tuple[str, str]]:
     live: set[tuple[str, str]] = {
         (path, method.upper())
         for path, item in app.openapi().get("paths", {}).items()
-        if path.startswith("/api")
+        if path.startswith(("/api", "/mcp"))
         for method in item
         if method in _HTTP_VERBS
     }
@@ -148,7 +186,7 @@ def test_route_surface_is_invariant(client):
 
 
 def test_route_surface_counts(client):
-    """Exactly 58 HTTP (path, method) entries + exactly 1 /ws entry.
+    """Exactly 89 HTTP (path, method) entries + exactly 1 /ws entry.
 
     A count regression is named even before the full set diff, so an added/removed route
     is caught at the coarsest granularity first.
@@ -156,7 +194,7 @@ def test_route_surface_counts(client):
     live = _live_surface(client.app)
     ws_entries = {entry for entry in live if entry == ("/ws", "")}
     http_entries = live - ws_entries
-    assert len(http_entries) == 58, (
-        f"expected 58 HTTP (path, method) entries, found {len(http_entries)}"
+    assert len(http_entries) == 89, (
+        f"expected 89 HTTP (path, method) entries, found {len(http_entries)}"
     )
     assert len(ws_entries) == 1, f"expected exactly 1 /ws entry, found {len(ws_entries)}"

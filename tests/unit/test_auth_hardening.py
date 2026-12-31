@@ -14,6 +14,8 @@ attacker. The test below asserts the opposite (that it still SUCCEEDS), because
 
 from __future__ import annotations
 
+import pytest
+
 SETUP_USER = "phase10admin"
 SETUP_PASS = "correct-horse-battery-staple"
 
@@ -185,6 +187,53 @@ def test_configure_is_gated_even_when_auth_is_disabled(client_auth):
         },
     )
     assert ok.json()["success"] is True
+
+
+def _login_off(client) -> None:
+    _setup_account(client)
+    off = client.post("/api/auth/toggle", json={"enabled": False, "current_password": SETUP_PASS})
+    assert off.json()["success"] is True
+
+
+def _can_log_in(client, username: str, password: str) -> bool:
+    client.cookies.clear()
+    r = client.post("/api/auth/login", json={"username": username, "password": password})
+    return r.json()["success"]
+
+
+def test_the_login_comes_back_on_with_the_current_password_alone(client_auth):
+    _login_off(client_auth)
+    assert client_auth.get("/api/auth/me").json()["account"] == SETUP_USER
+    client_auth.cookies.clear()
+
+    r = client_auth.post("/api/auth/configure", json={"current_password": "not-the-password"})
+    assert r.json()["success"] is False
+    assert client_auth.get("/api/auth/status").json()["auth_enabled"] is False
+
+    r = client_auth.post("/api/auth/configure", json={"current_password": SETUP_PASS})
+    assert r.json() == {"success": True, "username": SETUP_USER}
+    me = client_auth.get("/api/auth/me").json()
+    assert me["authenticated"] is True and me["auth_enabled"] is True
+    assert _can_log_in(client_auth, SETUP_USER, SETUP_PASS)
+
+
+@pytest.mark.parametrize("change", [{"username": "newadmin"}, {"password": "a-brand-new-password"}])
+def test_configure_keeps_what_is_left_out(client_auth, change):
+    _login_off(client_auth)
+    r = client_auth.post("/api/auth/configure", json={**change, "current_password": SETUP_PASS})
+    assert r.json()["success"] is True
+    now = {"username": SETUP_USER, "password": SETUP_PASS, **change}
+    assert _can_log_in(client_auth, **now)
+
+
+@pytest.mark.parametrize(
+    "sent", [{}, {"username": "admin"}, {"password": "secret"}, {"current_password": "secret"}]
+)
+def test_configure_without_an_account_needs_a_name_and_a_password(client_auth, sent):
+    client_auth.post("/api/auth/toggle", json={"enabled": False})
+    assert client_auth.get("/api/auth/me").json()["account"] is None
+    assert client_auth.post("/api/auth/configure", json=sent).json()["success"] is False
+    assert client_auth.get("/api/auth/status").json() == {"auth_enabled": False, "has_user": False}
 
 
 def test_configure_on_an_account_less_instance_needs_no_current_password(client_auth):

@@ -1,0 +1,1 @@
+var e={sensors:`modules.sensorsName`,power:`widget.titlePowerControl`,sel:`nav.sel`,fru:`nav.fru`};function t(t,n,r){let i=e[n];return i?t(i):r}export{t};

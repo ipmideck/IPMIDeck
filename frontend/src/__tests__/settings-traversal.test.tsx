@@ -49,9 +49,9 @@ function renderAt(initialPath: string) {
 }
 
 beforeEach(() => {
-  // Mobile viewport: matches the (max-width: 767px) query -> isMobile=true.
+  // Small viewport: matches the (max-width: 1023px) query -> isMobile=true.
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: /max-width:\s*767px/.test(query),
+    matches: /max-width:\s*1023px/.test(query),
     media: query,
     onchange: null,
     addEventListener: vi.fn(),

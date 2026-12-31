@@ -17,8 +17,9 @@
  *   2. FRESHNESS (authoritative)
  *      Runs `vite build` from frontend/ into a THROWAWAY temp dir and asserts the emitted asset
  *      filename set (Vite content hashes) is IDENTICAL to backend/static/assets, and that
- *      index.html references the same asset set. Any drift = the committed bundle was not built
- *      from the current frontend/src.
+ *      index.html references the same asset set. Then compares every file's CONTENT with the
+ *      reference build: a bundle edited by hand keeps its file names. Any drift = the committed
+ *      bundle was not built from the current frontend/src.
  *
  * Non-mutating: writes only to an mkdtemp() dir under os.tmpdir(), removed on every exit path.
  * Never writes backend/static or frontend/dist.
@@ -32,7 +33,7 @@
 import { existsSync, readFileSync, readdirSync, mkdtempSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -135,6 +136,29 @@ if (refMissing.length || refExtra.length)
     "backend/static/index.html references a STALE asset set.\n" +
       `  expected: ${[...freshRefs].sort().join(", ")}\n` +
       `  actual:   ${[...servedRefs].sort().join(", ")}\n` +
+      `  ${REBUILD_HINT}`
+  );
+
+// The same names do not mean the same content: a file changed by hand keeps its name.
+const read = (path) => {
+  const content = readFileSync(path, "latin1");
+  // git may check text out with Windows line endings, and Vite mixes them with its own.
+  return /\.(html|js|css|svg)$/.test(path) ? content.replace(/\r/g, "") : content;
+};
+const allFiles = (dir) =>
+  readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((f) => f.isFile())
+    .map((f) => relative(dir, join(f.parentPath ?? f.path, f.name)).replace(/\\/g, "/"));
+const built = allFiles(tmp);
+const unknown = allFiles(STATIC).filter((f) => !built.includes(f));
+const changed = built.filter(
+  (f) => !existsSync(join(STATIC, f)) || read(join(STATIC, f)) !== read(join(tmp, f))
+);
+if (unknown.length || changed.length)
+  fail(
+    "backend/static is not what frontend/src builds.\n" +
+      `  different or missing: ${changed.join(", ") || "none"}\n` +
+      `  not from the build:   ${unknown.join(", ") || "none"}\n` +
       `  ${REBUILD_HINT}`
   );
 

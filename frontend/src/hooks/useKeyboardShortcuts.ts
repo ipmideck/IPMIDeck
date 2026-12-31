@@ -6,11 +6,15 @@ import { put } from "@/api/client";
 
 const pageShortcuts: Record<string, string> = {
   d: "/",
+  s: "/servers",
   f: "/fanpilot",
   e: "/sel",
   h: "/fru",
   m: "/modules",
 };
+
+/** A window over the page keeps the keys for itself. */
+const dialogOpen = () => document.querySelector('[role="dialog"]') !== null;
 
 export function useKeyboardShortcuts() {
   const navigate = useNavigate();
@@ -18,10 +22,10 @@ export function useKeyboardShortcuts() {
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      // Skip when an input, textarea, or contenteditable is focused.
+      // Skip when an input, textarea, select, or contenteditable is focused.
       // (This also covers the cmdk command palette's text <input>.)
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if ((e.target as HTMLElement)?.isContentEditable) return;
 
       // Skip if any modifier key is held (except shift for letters — "?" = Shift+/ passes).
@@ -33,7 +37,7 @@ export function useKeyboardShortcuts() {
       // only help itself is open so it stays re-triggerable.
       if (e.key === "?") {
         const overlay = useUIOverlayStore.getState();
-        if (overlay.tourOpen || overlay.commandOpen) return;
+        if (overlay.tourOpen || overlay.commandOpen || (dialogOpen() && !overlay.helpOpen)) return;
         e.preventDefault();
         overlay.setHelpOpen(true);
         return;
@@ -43,7 +47,7 @@ export function useKeyboardShortcuts() {
       // ANY overlay is open — help, tour, OR the Cmd+K command palette. commandOpen is
       // mirrored from CommandPalette into the store (no DOM querying), so the palette's
       // local useState is visible to this listener here.
-      if (useUIOverlayStore.getState().anyOverlayOpen()) return;
+      if (useUIOverlayStore.getState().anyOverlayOpen() || dialogOpen()) return;
 
       const key = e.key.toLowerCase();
 

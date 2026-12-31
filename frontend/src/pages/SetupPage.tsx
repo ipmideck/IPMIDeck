@@ -1,12 +1,22 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { post, get } from "@/api/client";
-import { useServerStore } from "@/stores/server-store";
+import { toast } from "sonner";
+import { post, get, put } from "@/api/client";
+import { bootstrapAppData } from "@/lib/bootstrap";
 import { useAuthStore } from "@/stores/auth-store";
 import { LanguageSelect } from "@/components/LanguageSelect";
+import { IpmitoolBanner } from "@/components/IpmitoolBanner";
+import { accepted, refusalText } from "@/lib/refusal";
 import { cn } from "@/lib/utils";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { VENDORS, TIER_LABEL_KEY } from "@/lib/vendors";
+import { ModelFields } from "@/modules/rack/ModelFields";
+import type { ModelPick } from "@/modules/rack/drawn";
+import { useRackModelsStore } from "@/stores/rack-models-store";
+import { INERT } from "@/pages/welcome/Greeting";
+import { OpenServer } from "@/pages/welcome/OpenServer";
+import "@/pages/welcome/welcome.css";
 import {
   ServerCog,
   User,
@@ -15,6 +25,7 @@ import {
   ChevronRight,
   ChevronLeft,
   Loader2,
+  PlugZap,
   ShieldCheck,
   Globe,
   Lock,
@@ -34,14 +45,50 @@ const fieldClass =
 // Vendor list + tier badges come from the single source of truth (@/lib/vendors).
 const STEP_KEYS = ["welcome", "authSetup", "addServer", "done"] as const;
 
+/** How long the welcome page takes to go, behind the next step. */
+const LEAVING_MS = 800;
+
+/** The logo of the welcome page becomes the picture of the next step. */
+function fly(tile: HTMLElement, from: DOMRect) {
+  const to = tile.getBoundingClientRect();
+  const move = { duration: 780, easing: "cubic-bezier(0.22, 1, 0.36, 1)" };
+  tile.animate(
+    [{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: "none" }],
+    move
+  );
+  tile.lastElementChild!.animate(
+    [{ opacity: 1 }, { opacity: 1, offset: 0.45 }, { opacity: 0 }],
+    { ...move, easing: "ease-in-out" }
+  );
+}
+
 export default function SetupPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   // STEPS resolved in render so step labels update on language change.
   const STEPS = STEP_KEYS.map((k) => t(`setup.steps.${k}`));
-  const setServers = useServerStore((s) => s.setServers);
-  const setContextServer = useServerStore((s) => s.setContextServer);
   const [step, setStep] = useState(0);
+  // Once the account exists (created here, or before a page reload) the wizard skips its step:
+  // the server would refuse a second one, and credentials typed there would not be the real ones.
+  const hasUser = useAuthStore((s) => s.hasUser);
+
+  // The welcome page: at first only the server is there, then the title and the bar above.
+  const calm = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const [greeted, setGreeted] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const logo = useRef<DOMRect | null>(null);
+  const tile = useRef<HTMLDivElement>(null);
+  function begin(from: DOMRect) {
+    setStep(hasUser ? 2 : 1);
+    if (calm) return;
+    logo.current = from;
+    setLeaving(true);
+    setTimeout(() => setLeaving(false), LEAVING_MS);
+  }
+  useLayoutEffect(() => {
+    if (logo.current && tile.current) fly(tile.current, logo.current);
+    logo.current = null;
+  }, [step]);
 
   // Auth state
   const [requireLogin, setRequireLogin] = useState(true); // default "Yes" (require login) — secure-by-default per REVIEWS LOW; operator may switch to "No" (open access)
@@ -52,6 +99,9 @@ export default function SetupPage() {
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [authError, setAuthError] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
+  // Pre-ticked: most operators want to know when a fix ships, and the choice is presented rather
+  // than assumed. Unticking it means the app never contacts anything on its own.
+  const [allowUpdateChecks, setAllowUpdateChecks] = useState(true);
 
   // Server state
   const [serverName, setServerName] = useState("");
@@ -60,9 +110,15 @@ export default function SetupPage() {
   const [serverUser, setServerUser] = useState("ADMIN");
   const [serverPass, setServerPass] = useState("");
   const [serverVendor, setServerVendor] = useState("dell");
+  const [serverModel, setServerModel] = useState<ModelPick | null>(null);
   const [serverError, setServerError] = useState("");
   const [serverLoading, setServerLoading] = useState(false);
   const [testResult, setTestResult] = useState<"success" | "fail" | null>(null);
+  // It is about what was typed when it was asked.
+  useEffect(() => setTestResult(null), [serverHost, serverPort, serverUser, serverPass]);
+  // The server's localized reason, kept only when it names something the operator can fix on
+  // this machine; every other failure keeps the generic message.
+  const [testFailReason, setTestFailReason] = useState<string | null>(null);
   const [testLoading, setTestLoading] = useState(false);
 
   // SAFETY-CRITICAL: the "No" branch MUST call POST /api/auth/toggle {enabled:false},
@@ -85,7 +141,8 @@ export default function SetupPage() {
           setAuthLoading(false);
           return;
         }
-        await post("/api/auth/setup", { username, password });
+        // Going on after a refusal would claim a login that was never created.
+        await accepted(post("/api/auth/setup", { username, password }));
         useAuthStore.setState({
           authEnabled: true,
           authenticated: true,
@@ -98,7 +155,7 @@ export default function SetupPage() {
         // succeeds ONLY because Plan 02.1-01 patched the backend /toggle handler to use
         // the shared _require_session_if_active helper (no session required when no user
         // exists / auth off).
-        await post("/api/auth/toggle", { enabled: false });
+        await accepted(post("/api/auth/toggle", { enabled: false }));
         useAuthStore.setState({
           authEnabled: false,
           authenticated: true, // open access: treat as authenticated for routing
@@ -106,9 +163,29 @@ export default function SetupPage() {
           username: null,
         });
       }
+      // The operator's answer to the update question, recorded once the account decision has
+      // gone through. Deliberately not allowed to block the wizard: a preference write that
+      // fails must not trap someone on this step. Nothing is stored in that case, which means no
+      // unattended check runs whatever the box showed, so the operator is told where to set it.
+      // A 405 or a 404 is not a failure: the configuration has switched update checks off
+      // entirely and the route does not exist, so there is nothing to record. The server answers
+      // 405 in that case, because the page fallback still matches the path for GET only; 404 is
+      // accepted too so the outcome does not hinge on how the fallback is mounted.
+      try {
+        await put("/api/updates/consent", { enabled: allowUpdateChecks });
+      } catch (e: any) {
+        const message = String(e?.message ?? "");
+        if (!message.includes(" 404 ") && !message.includes(" 405 ")) {
+          toast.warning(
+            t("setup.auth.updateChecksSaveFailed", {
+              where: `${t("nav.settings")} → ${t("settings.sections.about")}`,
+            }),
+          );
+        }
+      }
       setStep(2);
-    } catch (e: any) {
-      setAuthError(e.message || t("setup.auth.applyFailed"));
+    } catch (e) {
+      setAuthError(refusalText(e, t("setup.auth.applyFailed")));
     } finally {
       setAuthLoading(false);
     }
@@ -122,26 +199,33 @@ export default function SetupPage() {
     setServerLoading(true);
     setServerError("");
     try {
-      await post("/api/servers", {
-        name: serverName,
-        host: serverHost,
-        port: parseInt(serverPort, 10),
-        username: serverUser,
-        password: serverPass,
-        vendor: serverVendor,
-      });
-      // Reload servers
-      const data = await get<{ servers: any[] }>("/api/servers");
-      setServers(data.servers);
-      if (data.servers[0]?.id) {
-        setContextServer(data.servers[0].id);
+      const { server_id } = await accepted(
+        post<{ success: boolean; server_id: string }>("/api/servers", {
+          name: serverName,
+          host: serverHost,
+          port: parseInt(serverPort, 10),
+          username: serverUser,
+          password: serverPass,
+          vendor: serverVendor,
+        }),
+      );
+      if (serverModel) {
+        await useRackModelsStore.getState().choose(server_id, serverModel)
+          .catch(() => toast.error(t("rack.drawingNotSaved")));
       }
       setStep(3);
-    } catch (e: any) {
-      setServerError(e.message || t("setup.server.addFailed"));
+    } catch (e) {
+      setServerError(refusalText(e, t("setup.server.addFailed")));
     } finally {
       setServerLoading(false);
     }
+  }
+
+  // The new server enters the app's list only here: the route guard sends /setup to the
+  // dashboard as soon as a server is known, which would skip the last step.
+  async function openDashboard() {
+    await bootstrapAppData();
+    navigate("/");
   }
 
   async function handleTestConnection() {
@@ -151,16 +235,23 @@ export default function SetupPage() {
     }
     setTestLoading(true);
     setTestResult(null);
+    setTestFailReason(null);
     setServerError("");
     try {
       // Create a temporary test by posting to test endpoint
-      const result = await post<{ success: boolean }>("/api/servers/test", {
-        host: serverHost,
-        port: parseInt(serverPort, 10),
-        username: serverUser,
-        password: serverPass,
-      });
+      const result = await post<{ success: boolean; error?: string; error_code?: string }>(
+        "/api/servers/test",
+        {
+          host: serverHost,
+          port: parseInt(serverPort, 10),
+          username: serverUser,
+          password: serverPass,
+        },
+      );
       setTestResult(result.success ? "success" : "fail");
+      if (!result.success && result.error_code === "ipmitool_missing") {
+        setTestFailReason(result.error ?? null);
+      }
     } catch {
       setTestResult("fail");
     } finally {
@@ -169,19 +260,22 @@ export default function SetupPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground">
+    <div className="relative flex min-h-screen flex-col overflow-x-clip bg-background text-foreground">
+      {/* Mounted only on the server step: by then the account decision is made, so the config
+       * read it relies on is allowed, and this is where a missing ipmitool first matters. */}
+      {step === 2 && <IpmitoolBanner />}
       {/* Stepper — relative wrapper so the language box can sit top-right on every step (D-09/D-10) */}
-      <div className="relative">
+      <div data-on={greeted} {...(greeted ? {} : INERT)} className="setup-chrome relative z-20">
         {/* Onboarding language box: detected default (i18next), correctable, switches the wizard immediately (D-09/D-10/D-12) */}
-        <div className="absolute right-6 top-10 z-10">
+        <div className="flex justify-end px-6 pt-4 lg:absolute lg:right-6 lg:top-10 lg:z-10 lg:p-0">
           <LanguageSelect className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground" />
         </div>
-        <div className="mx-auto flex w-full max-w-2xl items-center justify-center gap-2 px-6 pt-10 pb-6">
+        <div className="mx-auto flex w-full max-w-3xl items-center justify-center gap-2 px-6 pt-6 pb-6 lg:pt-10">
           {STEPS.map((label, i) => (
           <div key={i} className="flex items-center gap-2">
             <div
               className={cn(
-                "flex h-8 w-8 items-center justify-center rounded-full text-xs font-semibold transition-colors",
+                "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold transition-colors",
                 // Completed steps use the blueprint success token (not raw emerald)
                 // and carry a check GLYPH as the non-color companion (D-04): a
                 // colorblind operator reads "done" from the \u2713, not the fill alone.
@@ -199,60 +293,43 @@ export default function SetupPage() {
             </div>
             <span
               className={cn(
-                "hidden text-xs font-medium sm:inline",
+                "hidden whitespace-nowrap text-xs font-medium md:inline",
                 i === step ? "text-foreground" : "text-muted-foreground"
               )}
             >
               {label}
             </span>
             {i < STEPS.length - 1 && (
-              <div className="mx-1 h-px w-8 bg-border sm:w-12" />
+              <div className="mx-1 h-px w-8 bg-border" />
             )}
           </div>
           ))}
         </div>
       </div>
 
-      {/* Content */}
-      <div className="mx-auto flex w-full max-w-lg flex-1 flex-col items-center justify-center px-6 pb-20">
-        {/* Step 0: Welcome */}
-        {step === 0 && (
-          <div className="flex flex-col items-center text-center">
-            {/* Brand presence (D-06): the same navy mark + IPMIDeck wordmark the
-             * Login screen uses, so the first-run wizard reads as the same product
-             * (and the marketing site) on sight. No new color — navy --primary. */}
-            <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-sm">
-              <ServerCog className="h-8 w-8" aria-hidden="true" />
-            </div>
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              IPMIDeck
-            </p>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight">{t("setup.welcomeTitle")}</h1>
-            <p className="mt-3 max-w-sm text-sm leading-relaxed text-muted-foreground">
-              {t("setup.welcomeBody")}
-            </p>
-            <button
-              onClick={() => setStep(1)}
-              className="mt-8 inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] hover:bg-primary/90 transition-colors"
-            >
-              {t("setup.getStarted")}
-              <ChevronRight className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-        )}
+      {(step === 0 || leaving) && (
+        <OpenServer start={begin} leaving={leaving && step > 0} seen={greeted} onGreet={() => setGreeted(true)} />
+      )}
 
+      {/* Content. The key makes each step come in by itself. */}
+      {step > 0 && (
+      <div
+        key={step}
+        style={{ "--wait": leaving ? "240ms" : "0ms" } as React.CSSProperties}
+        className="relative z-10 mx-auto flex w-full max-w-lg flex-1 flex-col items-center justify-center px-6 pb-20"
+      >
         {/* Step 1: Auth Setup */}
         {step === 1 && (
-          <div className="flex w-full flex-col items-center text-center">
-            <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-primary/20 to-primary/5 ring-1 ring-primary/20">
-              <ShieldCheck className="h-8 w-8 text-primary" />
+          <div className="setup-step flex w-full flex-col items-center text-center">
+            <div ref={tile} className="setup-tile relative z-10 mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-primary/20 to-primary/5 ring-1 ring-primary/20">
+              <ShieldCheck className="h-8 w-8 text-link" />
+              <span aria-hidden="true" className="absolute inset-0 flex items-center justify-center rounded-2xl bg-primary text-primary-foreground opacity-0">
+                <ServerCog className="h-8 w-8" />
+              </span>
             </div>
             <h1 className="text-2xl font-bold tracking-tight">{t("setup.auth.title")}</h1>
-            <p className="mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
-              {t("setup.auth.subtitle")}
-            </p>
 
-            <div className="mt-7 w-full max-w-md space-y-3 text-left">
+            <div className="setup-pieces mt-7 w-full max-w-md space-y-3 text-left">
               {/* Option: require login */}
               <button
                 type="button"
@@ -269,7 +346,7 @@ export default function SetupPage() {
                   className={cn(
                     "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors",
                     requireLogin
-                      ? "bg-primary/15 text-primary"
+                      ? "bg-primary/15 text-link"
                       : "bg-muted text-muted-foreground group-hover:text-foreground"
                   )}
                 >
@@ -278,9 +355,6 @@ export default function SetupPage() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold text-foreground">
                     {t("setup.auth.yesTitle")}
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-                    {t("setup.auth.yesDescription")}
                   </span>
                 </span>
                 <span
@@ -311,7 +385,7 @@ export default function SetupPage() {
                   className={cn(
                     "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors",
                     !requireLogin
-                      ? "bg-primary/15 text-primary"
+                      ? "bg-primary/15 text-link"
                       : "bg-muted text-muted-foreground group-hover:text-foreground"
                   )}
                 >
@@ -320,9 +394,6 @@ export default function SetupPage() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-semibold text-foreground">
                     {t("setup.auth.noTitle")}
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
-                    {t("setup.auth.noDescription")}
                   </span>
                 </span>
                 <span
@@ -340,7 +411,7 @@ export default function SetupPage() {
               {/* Credentials — revealed only when "Yes" is selected */}
               {requireLogin && (
                 <div className="space-y-3 rounded-xl border border-border/60 bg-muted/30 p-4">
-                  <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                  <p className="text-sm font-semibold">
                     {t("setup.auth.yourCredentials")}
                   </p>
                   <div className="relative">
@@ -348,6 +419,7 @@ export default function SetupPage() {
                     <input
                       type="text"
                       placeholder={t("setup.auth.usernamePlaceholder")}
+                      aria-label={t("setup.auth.usernamePlaceholder")}
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
                       autoComplete="username"
@@ -359,6 +431,7 @@ export default function SetupPage() {
                     <input
                       type="password"
                       placeholder={t("setup.auth.passwordPlaceholder")}
+                      aria-label={t("setup.auth.passwordPlaceholder")}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       autoComplete="new-password"
@@ -370,6 +443,7 @@ export default function SetupPage() {
                     <input
                       type="password"
                       placeholder={t("setup.auth.confirmPasswordPlaceholder")}
+                      aria-label={t("setup.auth.confirmPasswordPlaceholder")}
                       value={passwordConfirm}
                       onChange={(e) => setPasswordConfirm(e.target.value)}
                       autoComplete="new-password"
@@ -395,6 +469,32 @@ export default function SetupPage() {
                   )}
                 </div>
               )}
+
+              {/* The one question about the network, asked once, answered by default. It sits
+                  here rather than on a step of its own: this step is already about how the
+                  instance is exposed, and an extra screen for a single checkbox is a worse
+                  trade than one more line on a screen the operator is already reading. */}
+              <label
+                htmlFor="setup-update-checks"
+                className="flex cursor-pointer items-center gap-3 rounded-xl border border-border/60 bg-muted/20 p-4"
+              >
+                  <input
+                    id="setup-update-checks"
+                    type="checkbox"
+                    checked={allowUpdateChecks}
+                    onChange={(e) => setAllowUpdateChecks(e.target.checked)}
+                    aria-labelledby="setup-update-checks-label"
+                    className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--color-primary)]"
+                  />
+                  <span className="min-w-0">
+                    <span
+                      id="setup-update-checks-label"
+                      className="block text-sm font-medium text-foreground"
+                    >
+                      {t("setup.auth.updateChecksLabel")}
+                    </span>
+                  </span>
+              </label>
 
               {/* Error: triple-encoded (D-04) — danger token + AlertCircle companion
                * + text, on a tinted callout, announced via role="alert". */}
@@ -422,9 +522,12 @@ export default function SetupPage() {
                 disabled={authLoading}
                 className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-primary px-5 py-2.5 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] shadow-sm transition-colors hover:bg-primary/90 disabled:opacity-50"
               >
-                {authLoading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
                 {t("common.continue")}
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                {authLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                )}
               </button>
             </div>
           </div>
@@ -432,21 +535,46 @@ export default function SetupPage() {
 
         {/* Step 2: Add Server */}
         {step === 2 && (
-          <div className="flex w-full flex-col items-center text-center">
-            <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10">
-              <Server className="h-8 w-8 text-primary" />
-            </div>
+          <div className="setup-step flex w-full flex-col items-center text-center">
             <h1 className="text-xl font-bold">{t("setup.server.title")}</h1>
             <p className="mt-2 max-w-sm text-sm text-muted-foreground">
               {t("setup.server.subtitle")}
             </p>
 
-            <div className="mt-6 w-full max-w-xs space-y-3 text-left">
+            <div className="mt-6 w-full max-w-md space-y-3 text-left">
+              <ModelFields
+                pick={serverModel}
+                onPick={(pick, vendor = serverVendor) => {
+                  setServerModel(pick);
+                  setServerVendor(vendor);
+                }}
+                inputClass={cn(fieldClass, "px-3 py-2")}
+                labelClass="mb-1 block text-xs font-medium text-muted-foreground"
+              >
+                <div>
+                  <label htmlFor="setup-server-vendor" className="mb-1 block text-xs font-medium text-muted-foreground">
+                    {t("setup.server.vendor")}
+                  </label>
+                  <select
+                    id="setup-server-vendor"
+                    value={serverVendor}
+                    onChange={(e) => setServerVendor(e.target.value)}
+                    className={cn(fieldClass, "px-3 py-2")}
+                  >
+                    {VENDORS.map((v) => (
+                      <option key={v.value} value={v.value}>
+                        {`${t(v.labelKey)} (${t(TIER_LABEL_KEY[v.tier])})`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </ModelFields>
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                <label htmlFor="setup-server-name" className="mb-1 block text-xs font-medium text-muted-foreground">
                   {t("setup.server.name")}
                 </label>
                 <input
+                  id="setup-server-name"
                   type="text"
                   placeholder={t("setup.server.namePlaceholder")}
                   value={serverName}
@@ -456,22 +584,27 @@ export default function SetupPage() {
               </div>
               <div className="flex gap-2">
                 <div className="flex-1">
-                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  <label htmlFor="setup-server-host" className="mb-1 block text-xs font-medium text-muted-foreground">
                     {t("setup.server.host")}
                   </label>
                   <input
+                    id="setup-server-host"
                     type="text"
                     placeholder={t("setup.server.hostPlaceholder")}
                     value={serverHost}
                     onChange={(e) => setServerHost(e.target.value)}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     className={cn(fieldClass, "px-3 py-2")}
                   />
                 </div>
                 <div className="w-20">
-                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  <label htmlFor="setup-server-port" className="mb-1 block text-xs font-medium text-muted-foreground">
                     {t("setup.server.port")}
                   </label>
                   <input
+                    id="setup-server-port"
                     type="number"
                     value={serverPort}
                     onChange={(e) => setServerPort(e.target.value)}
@@ -480,44 +613,47 @@ export default function SetupPage() {
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                <label htmlFor="setup-server-username" className="mb-1 block text-xs font-medium text-muted-foreground">
                   {t("setup.server.username")}
                 </label>
                 <input
+                  id="setup-server-username"
                   type="text"
                   value={serverUser}
                   onChange={(e) => setServerUser(e.target.value)}
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   className={cn(fieldClass, "px-3 py-2")}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                <label htmlFor="setup-server-password" className="mb-1 block text-xs font-medium text-muted-foreground">
                   {t("setup.server.password")}
                 </label>
                 <input
+                  id="setup-server-password"
                   type="password"
                   value={serverPass}
                   onChange={(e) => setServerPass(e.target.value)}
-                  autoComplete="off"
+                  autoComplete="new-password"
                   className={cn(fieldClass, "px-3 py-2")}
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                  {t("setup.server.vendor")}
-                </label>
-                <select
-                  value={serverVendor}
-                  onChange={(e) => setServerVendor(e.target.value)}
-                  className={cn(fieldClass, "px-3 py-2")}
-                >
-                  {VENDORS.map((v) => (
-                    <option key={v.value} value={v.value}>
-                      {`${t(v.labelKey)} — ${t(TIER_LABEL_KEY[v.tier])}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
+
+              <button
+                type="button"
+                onClick={handleTestConnection}
+                disabled={testLoading}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium min-h-[var(--control-min)] hover:bg-muted transition-colors disabled:opacity-50"
+              >
+                {testLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <PlugZap className="h-4 w-4" aria-hidden="true" />
+                )}
+                {t("common.testConnection")}
+              </button>
 
               {/* All three states triple-encoded (D-04): semantic token + lucide
                * icon companion + text, announced via role="alert"/"status". */}
@@ -537,35 +673,32 @@ export default function SetupPage() {
               {testResult === "fail" && (
                 <p role="alert" className="flex items-start gap-2 text-xs text-danger">
                   <AlertCircle className="mt-px h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{t("setup.server.testFail")}</span>
+                  <span>{testFailReason ?? t("setup.server.testFail")}</span>
                 </p>
               )}
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            {/* Each spinner takes the place of an icon of the same size, so a button never
+                grows while it waits and the row never re-wraps under the pointer. */}
+            <div className="mt-6 flex w-full max-w-md items-center gap-3">
               <button
-                onClick={() => setStep(1)}
+                onClick={() => setStep(hasUser ? 0 : 1)}
                 className="inline-flex items-center gap-1 rounded-lg border border-border px-4 py-2 text-sm font-medium text-muted-foreground min-h-[var(--control-min)] hover:text-foreground transition-colors"
               >
                 <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 {t("common.back")}
               </button>
               <button
-                onClick={handleTestConnection}
-                disabled={testLoading}
-                className="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium text-muted-foreground min-h-[var(--control-min)] hover:text-foreground transition-colors disabled:opacity-50"
-              >
-                {testLoading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                {t("common.testConnection")}
-              </button>
-              <button
                 onClick={handleAddServer}
                 disabled={serverLoading}
-                className="inline-flex items-center gap-2 rounded-lg bg-primary px-5 py-2 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] hover:bg-primary/90 transition-colors disabled:opacity-50"
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-primary px-5 py-2 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] hover:bg-primary/90 transition-colors disabled:opacity-50"
               >
-                {serverLoading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
                 {t("setup.server.addServer")}
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                {serverLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                )}
               </button>
             </div>
           </div>
@@ -584,7 +717,7 @@ export default function SetupPage() {
               {t("setup.done.body")}
             </p>
             <button
-              onClick={() => navigate("/")}
+              onClick={() => void openDashboard()}
               className="mt-8 inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-6 py-2.5 text-sm font-medium text-primary-foreground min-h-[var(--control-min)] hover:bg-primary/90 transition-colors"
             >
               {t("setup.done.goToDashboard")}
@@ -593,6 +726,7 @@ export default function SetupPage() {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

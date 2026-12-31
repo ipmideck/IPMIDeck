@@ -7,60 +7,47 @@ import { get, post } from "@/api/client";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/common/EmptyState";
+import { SEVERITY, type SELEvent } from "@/modules/sel/severity";
 import {
   RefreshCw,
   Download,
   ServerOff,
   FileClock,
-  AlertOctagon,
-  AlertTriangle,
   Info,
 } from "lucide-react";
-
-interface SELEvent {
-  event_id: string;
-  timestamp: string;
-  sensor_name: string;
-  event_type: string;
-  description: string;
-  severity: string;
-}
-
-// D-04 (colorblind): severity is never conveyed by color alone. Each severity
-// pairs a distinct lucide icon SHAPE + a foundation semantic color token
-// (--color-danger/warning/info) + a translated text label, so it stays
-// unambiguous in grayscale and for red-green color-vision deficiency. Same
-// pattern the Dashboard pilot (06-02) established for widget status.
-type SeverityStyle = { icon: typeof AlertOctagon; badge: string; labelKey: string };
-
-const SEVERITY: Record<string, SeverityStyle> = {
-  critical: { icon: AlertOctagon, badge: "bg-danger/10 text-danger", labelKey: "sel.severityCritical" },
-  warning: { icon: AlertTriangle, badge: "bg-warning/10 text-warning", labelKey: "sel.severityWarning" },
-  info: { icon: Info, badge: "bg-info/10 text-info", labelKey: "sel.severityInfo" },
-};
 
 export default function SELPage() {
   const { t } = useTranslation();
   const contextServerId = useServerStore((s) => s.contextServerId);
   const [events, setEvents] = useState<SELEvent[]>([]);
   const [loading, setLoading] = useState(false);
+  // True once this server has answered, so "log is empty" is never shown while still asking.
+  const [loaded, setLoaded] = useState(false);
   const [filter, setFilter] = useState<string>("all");
   const online = useBackendOnline();
 
-  const loadEvents = async () => {
-    if (!contextServerId) return;
+  const loadEvents = async (serverId: string) => {
     try {
-      const data = await get<{ events: SELEvent[] }>(`/api/modules/sel/${contextServerId}`);
-      setEvents(data.events || []);
+      const data = await get<{ events: SELEvent[] }>(`/api/modules/sel/${serverId}`);
+      // The server may have been switched while this one was answering.
+      if (useServerStore.getState().contextServerId === serverId) setEvents(data.events || []);
     } catch { /* ignore */ }
+    if (useServerStore.getState().contextServerId === serverId) setLoaded(true);
   };
 
   const refresh = async () => {
     if (!contextServerId) return;
     setLoading(true);
     try {
-      await post(`/api/modules/sel/${contextServerId}/refresh`);
-      await loadEvents();
+      const res = await post<{ success: boolean; error?: string }>(
+        `/api/modules/sel/${contextServerId}/refresh`
+      );
+      // An unreachable BMC is answered with a 200 and success: false.
+      if (!res.success) {
+        toast.error(res.error || t("sel.refreshFailed"));
+        return;
+      }
+      await loadEvents(contextServerId);
       toast.success(t("sel.refreshed"));
     } catch {
       toast.error(t("sel.refreshFailed"));
@@ -69,7 +56,12 @@ export default function SELPage() {
     }
   };
 
-  useEffect(() => { loadEvents(); }, [contextServerId]);
+  useEffect(() => {
+    // Never leave the previous server's events on screen under the new server's name.
+    setEvents([]);
+    setLoaded(false);
+    if (contextServerId) void loadEvents(contextServerId);
+  }, [contextServerId]);
 
   const filtered = filter === "all" ? events : events.filter((e) => e.severity === filter);
 
@@ -82,7 +74,7 @@ export default function SELPage() {
     return (
       <span
         className={cn(
-          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
+          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-semibold",
           cls
         )}
       >
@@ -95,40 +87,50 @@ export default function SELPage() {
   return (
     <>
       <Header title={t("sel.title")}>
-        <div className="flex items-center gap-2">
-          <select
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            className="min-h-11 rounded-md border border-border bg-background px-2 py-1 text-base md:min-h-0 md:text-xs"
-          >
-            <option value="all">{t("sel.filterAll")}</option>
-            <option value="critical">{t("sel.filterCritical")}</option>
-            <option value="warning">{t("sel.filterWarning")}</option>
-            <option value="info">{t("sel.filterInfo")}</option>
-          </select>
+        <select
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          aria-label={t("sel.colSeverity")}
+          className="min-h-(--control-min) rounded-md border border-border bg-background px-2 text-xs md:min-h-8"
+        >
+          <option value="all">{t("sel.filterAll")}</option>
+          <option value="critical">{t("sel.filterCritical")}</option>
+          <option value="warning">{t("sel.filterWarning")}</option>
+          <option value="info">{t("sel.filterInfo")}</option>
+        </select>
+        {contextServerId && (
           <a
-            href={contextServerId ? `/api/modules/sel/${contextServerId}/export?format=csv` : "#"}
-            className="flex min-h-11 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted md:min-h-0"
+            href={`/api/modules/sel/${contextServerId}/export?format=csv`}
+            className="flex min-h-(--control-min) items-center justify-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium hover:bg-muted md:min-h-8"
           >
-            <Download className="h-3 w-3" /> {t("sel.exportCsv")}
+            <Download className="h-3.5 w-3.5" aria-hidden="true" /> {t("sel.exportCsv")}
           </a>
-          <button
-            onClick={refresh}
-            disabled={loading || !online}
-            title={!online ? t("header.backendDisconnected") : undefined}
-            className="flex min-h-11 items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 md:min-h-0"
-          >
-            <RefreshCw className={cn("h-3 w-3", loading && "animate-spin")} /> {t("sel.refresh")}
-          </button>
-        </div>
+        )}
+        <button
+          onClick={refresh}
+          disabled={loading || !online || !contextServerId}
+          title={!online ? t("header.backendDisconnected") : undefined}
+          className="flex min-h-(--control-min) items-center justify-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8"
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} aria-hidden="true" /> {t("sel.refresh")}
+        </button>
       </Header>
-      <div className="flex-1 overflow-auto p-6">
+      <div className="flex-1 overflow-auto p-4 sm:p-6">
         {filtered.length === 0 ? (
           !contextServerId ? (
             <EmptyState
               icon={ServerOff}
               title={t("sel.noServerTitle")}
               description={t("sel.noServerDescription")}
+            />
+          ) : !loaded ? (
+            <div className="mx-auto h-64 max-w-6xl animate-pulse rounded-lg border border-border bg-muted" aria-hidden="true" />
+          ) : events.length > 0 ? (
+            // The log has events, just none of the chosen severity: not the same as an empty log.
+            <EmptyState
+              icon={FileClock}
+              title={t("sel.noMatchTitle")}
+              action={{ label: t("sel.showAll"), onClick: () => setFilter("all") }}
             />
           ) : (
             <EmptyState
@@ -151,11 +153,11 @@ export default function SELPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border bg-muted">
-                    <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t("sel.colSeverity")}</th>
-                    <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t("sel.colTimestamp")}</th>
-                    <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t("sel.colSensor")}</th>
-                    <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t("sel.colEvent")}</th>
-                    <th className="px-4 py-3 text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t("sel.colDescription")}</th>
+                    <th className="px-4 py-3 text-left text-xs font-semibold text-muted-foreground">{t("sel.colSeverity")}</th>
+                    <th className="px-4 py-3 text-left text-xs font-semibold text-muted-foreground">{t("sel.colTimestamp")}</th>
+                    <th className="px-4 py-3 text-left text-xs font-semibold text-muted-foreground">{t("sel.colSensor")}</th>
+                    <th className="px-4 py-3 text-left text-xs font-semibold text-muted-foreground">{t("sel.colEvent")}</th>
+                    <th className="px-4 py-3 text-left text-xs font-semibold text-muted-foreground">{t("sel.colDescription")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -164,8 +166,8 @@ export default function SELPage() {
                       <td className="px-4 py-2.5 align-middle">{severityBadge(ev.severity)}</td>
                       <td className="px-4 py-2.5 align-middle whitespace-nowrap font-mono text-xs text-muted-foreground">{ev.timestamp}</td>
                       <td className="px-4 py-2.5 align-middle text-sm font-medium text-foreground">{ev.sensor_name}</td>
-                      <td className="px-4 py-2.5 align-middle text-xs text-foreground">{ev.event_type}</td>
-                      <td className="px-4 py-2.5 align-middle text-xs text-muted-foreground">{ev.description}</td>
+                      <td className="px-4 py-2.5 align-middle text-sm text-foreground">{ev.event_type}</td>
+                      <td className="px-4 py-2.5 align-middle text-sm text-muted-foreground">{ev.description}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { get, post } from "@/api/client";
 import { useAuthStore } from "@/stores/auth-store";
 import { bootstrapAppData } from "@/lib/bootstrap";
+import { pathAfterLogin } from "@/lib/returnPath";
 import { AlertCircle, LogIn, Loader2, ServerCog } from "lucide-react";
 
 export default function LoginPage() {
@@ -11,13 +12,7 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  // LOW: preserve the originally-intended URL (pathname + search + hash), default "/".
-  const from = (
-    location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null
-  )?.from;
-  const target = from
-    ? `${from.pathname ?? "/"}${from.search ?? ""}${from.hash ?? ""}`
-    : "/";
+  const target = pathAfterLogin(location.state);
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -43,12 +38,13 @@ export default function LoginPage() {
             username?: string;
             auth_enabled: boolean;
             has_user: boolean;
+            account?: string | null;
           }>("/api/auth/me");
           useAuthStore.getState().setAuth({
             authEnabled: me.auth_enabled,
             authenticated: me.authenticated,
             hasUser: me.has_user,
-            username: me.username ?? null,
+            username: (me.auth_enabled ? me.username : me.account) ?? null,
           });
         } catch {
           useAuthStore.setState({ authenticated: true, username: res.username ?? username });
@@ -81,16 +77,12 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-background px-6 py-12 text-foreground">
       <div className="w-full max-w-sm">
-        {/* Brand presence (D-06): navy brand mark + wordmark tie the login to the app
-         * shell ("IPMIDeck" in the Sidebar) and the marketing site. No new color. */}
+        {/* The brand mark ties the login to the app shell; the title below carries the name. */}
         <div className="flex flex-col items-center text-center">
           <div className="mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-sm">
             <ServerCog className="h-7 w-7" aria-hidden="true" />
           </div>
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-            IPMIDeck
-          </p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-foreground">
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">
             {t("login.title")}
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">{t("login.subtitle")}</p>

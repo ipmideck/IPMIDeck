@@ -10,7 +10,7 @@ module = ModuleManifest(
     id="power",
     name="Power Control",
     version="1.0.0",
-    description="Remote power management — on, off, reset, cycle",
+    description="Remote power management: on, off, reset, cycle",
     category="control",
     icon="power",
     router=router,
@@ -36,7 +36,7 @@ module = ModuleManifest(
         {
             "id": "power-stats",
             "name": "Power Stats",
-            "description": "Live wattage with sparkline and session min/max/kWh — no control buttons",
+            "description": "Live wattage with sparkline and session min/max/kWh, no control buttons",
             "sizes": ["2x2", "3x2"],
             "default_size": "2x2",
             "category": "monitoring",
@@ -45,7 +45,7 @@ module = ModuleManifest(
             # 04-W2-06: Energy Cost — cost figure + cumulative kWh chart (Decision N).
             "id": "power-energy-cost",
             "name": "Energy Cost",
-            "description": "Energy cost (currency) + cumulative kWh — 2x2 cost summary, 3x2 with chart",
+            "description": "Energy cost (currency) + cumulative kWh: 2x2 cost summary, 3x2 with chart",
             "sizes": ["2x2", "3x2"],
             "default_size": "2x2",
             "category": "monitoring",
@@ -55,7 +55,7 @@ module = ModuleManifest(
             # (2x1). PSUs detected by sensor TYPE (voltage/current — Decision S), not name.
             "id": "power-psu-redundancy",
             "name": "PSU Redundancy",
-            "description": "PSU redundancy status with per-PSU voltage/current/wattage — 2x2 cards, 2x1 status pill",
+            "description": "PSU redundancy status with per-PSU voltage/current/wattage: 2x2 cards, 2x1 status pill",
             "sizes": ["2x2", "2x1"],
             "default_size": "2x2",
             "category": "monitoring",
