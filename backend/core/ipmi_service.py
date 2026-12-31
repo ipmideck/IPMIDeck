@@ -70,6 +70,14 @@ NEXT_COMMAND_SECONDS = 0.5
 # How long a saved list of sensors is used before the BMC is asked for it again.
 SENSOR_LIST_SECONDS = 15 * 60
 
+# === Cipher suite ===
+#
+# ipmitool opens the session with suite 17 whenever the BMC lists it. Some BMCs list it and then
+# refuse it (seen on a Supermicro H11SSL-i). Nothing has been sent to the BMC at that point, so the
+# command can be made again with suite 3, which was ipmitool's own default before 1.8.19.
+FALLBACK_CIPHER_SUITE = "3"
+_SUITE_REFUSED_RE = re.compile(r"open session response message\s*:\s*invalid role", re.IGNORECASE)
+
 
 def _cap_stream(raw: bytes, host: str, stream: str) -> str:
     """Decode subprocess output, refusing to carry more than the cap downstream."""
@@ -522,6 +530,8 @@ class LocalIPMIService(IPMIService):
         self.timeout = timeout
         self._host_locks: dict[str, _HostLock] = {}
         self._sensor_lists: dict[str, _SensorList] = {}
+        # The hosts that answer only with FALLBACK_CIPHER_SUITE.
+        self._fallback_suite_hosts: set[str] = set()
         self._saving: set[asyncio.Task] = set()
         self._stopping = False
         self._series = itertools.count()
@@ -549,11 +559,21 @@ class LocalIPMIService(IPMIService):
             logger.debug("Released %d idle per-host locks", len(idle))
 
     def forget_host(self, host: str) -> None:
-        """Drop the lock and the sensor list of a host that is no longer configured."""
+        """Drop what is kept about a host that is no longer configured."""
         self._sensor_lists.pop(host, None)
+        self._fallback_suite_hosts.discard(host)
         sem = self._host_locks.get(host)
         if sem is not None and not sem.locked():
             del self._host_locks[host]
+
+    def _remember_fallback_suite(self, host: str) -> None:
+        # Bounded like the locks, for the same reason. Losing it costs one more try per host.
+        if len(self._fallback_suite_hosts) >= MAX_HOST_LOCKS:
+            self._fallback_suite_hosts.clear()
+        self._fallback_suite_hosts.add(host)
+        logger.warning(
+            "%s lists cipher suite 17 but refuses it; using suite %s", host, FALLBACK_CIPHER_SUITE
+        )
 
     async def stop(self) -> None:
         """Saving a sensor list can take longer than the app is given to give the fans back."""
@@ -594,7 +614,6 @@ class LocalIPMIService(IPMIService):
         # Mitigation policy for the residual: do NOT log IPMITOOL_PASSWORD, do NOT export it
         # process-wide (the os.environ.copy() above keeps it scoped to this child). The longer
         # rationale lives in the 05-RESEARCH Rider-S section (local-only / gitignored doc).
-        cmd = [ipmitool_program(), "-I", "lanplus", "-H", host, "-U", user, "-E", *args]
         # Empty-password gotcha (05-RESEARCH Pitfall 3): ipmitool accepts IPMITOOL_PASSWORD=""
         # and silently authenticates with an empty password. If decryption ever yields a falsy
         # value, refuse here — BEFORE spawning — rather than auth with "".
@@ -604,11 +623,29 @@ class LocalIPMIService(IPMIService):
         child_env["IPMITOOL_PASSWORD"] = password  # inject ONLY for this child
         logger.debug("Executing: ipmitool -I lanplus -H %s -U %s ... %s", host, user, " ".join(args))
         timeout = self.timeout + more_seconds
+        fallback = host in self._fallback_suite_hosts
         while True:
-            async with self._get_host_lock(host).turn(_is_command(args)) as lock:
-                answer = await self._run_ipmitool(cmd, child_env, host, timeout, lock, args)
-            if answer is not None:
-                return answer
+            suite = ["-C", FALLBACK_CIPHER_SUITE] if fallback else []
+            cmd = [
+                ipmitool_program(), "-I", "lanplus", *suite, "-H", host, "-U", user, "-E", *args
+            ]
+            try:
+                async with self._get_host_lock(host).turn(_is_command(args)) as lock:
+                    answer = await self._run_ipmitool(cmd, child_env, host, timeout, lock, args)
+            except RuntimeError as e:
+                if not _SUITE_REFUSED_RE.search(str(e)):
+                    raise
+                if fallback:
+                    # Not this one either: the next command lets ipmitool choose again.
+                    self._fallback_suite_hosts.discard(host)
+                    raise
+                fallback = True
+                continue
+            if answer is None:
+                continue
+            if fallback and host not in self._fallback_suite_hosts:
+                self._remember_fallback_suite(host)
+            return answer
 
     async def _run_ipmitool(
         self, cmd: list[str], child_env: dict[str, str], host: str, timeout: float,
