@@ -78,6 +78,15 @@ SENSOR_LIST_SECONDS = 15 * 60
 FALLBACK_CIPHER_SUITE = "3"
 _SUITE_REFUSED_RE = re.compile(r"open session response message\s*:\s*invalid role", re.IGNORECASE)
 
+# === Full mode of a Supermicro ===
+#
+# The mode is accepted at once, but the BMC sets the fans to 100% once more a moment later, over
+# any speed it was given meanwhile. It does so each time the mode is sent, also when it is in it
+# already. Up to 2 seconds were measured on an H11SSL-i.
+FULL_MODE_SECONDS = 5.0
+# A speed is read back after this long, the first time it follows the mode.
+READ_BACK_SECONDS = 2.0
+
 
 def _cap_stream(raw: bytes, host: str, stream: str) -> str:
     """Decode subprocess output, refusing to carry more than the cap downstream."""
@@ -532,6 +541,8 @@ class LocalIPMIService(IPMIService):
         self._sensor_lists: dict[str, _SensorList] = {}
         # The hosts that answer only with FALLBACK_CIPHER_SUITE.
         self._fallback_suite_hosts: set[str] = set()
+        # When each Supermicro was last sent the Full mode, unless it was given its fans back since.
+        self._full_mode_at: dict[str, float] = {}
         self._saving: set[asyncio.Task] = set()
         self._stopping = False
         self._series = itertools.count()
@@ -562,6 +573,7 @@ class LocalIPMIService(IPMIService):
         """Drop what is kept about a host that is no longer configured."""
         self._sensor_lists.pop(host, None)
         self._fallback_suite_hosts.discard(host)
+        self._full_mode_at.pop(host, None)
         sem = self._host_locks.get(host)
         if sem is not None and not sem.locked():
             del self._host_locks[host]
@@ -883,7 +895,98 @@ class LocalIPMIService(IPMIService):
         if not argv_list:
             # IBM manual-mode is a no-op: manual is entered by the speed write's trailing 0x00.
             return FanWriteResult(True, "ok", None, "")
-        return await self._run_fan_argv(host, user, password, argv_list)
+        result = await self._run_fan_argv(host, user, password, argv_list)
+        if vendor == "supermicro":
+            if manual:
+                self._note_full_mode(host)
+            elif result.ok:
+                self._full_mode_at.pop(host, None)
+        return result
+
+    def _note_full_mode(self, host: str) -> None:
+        # Bounded like the locks, for the same reason.
+        if host not in self._full_mode_at and len(self._full_mode_at) >= MAX_HOST_LOCKS:
+            self._full_mode_at.clear()
+        self._full_mode_at[host] = time.monotonic()
+
+    async def _full_mode_settled(self, host: str) -> None:
+        """Wait until a Supermicro put in Full mode has stopped changing the speed by itself."""
+        sent = self._full_mode_at.get(host)
+        if sent is not None and (left := sent + FULL_MODE_SECONDS - time.monotonic()) > 0:
+            await asyncio.sleep(left)
+
+    async def _take_supermicro(
+        self, host: str, user: str, password: str
+    ) -> tuple[FanWriteResult, bool]:
+        """Put the BMC in Full mode, unless it is in it. Returns the outcome, and if it was sent."""
+        for attempt in range(1, _ARGV_RETRY_ATTEMPTS):
+            try:
+                out, _err = await self._exec_capture(
+                    host, user, password, ["raw", "0x30", "0x45", "0x00"]
+                )
+                mode = out.split()
+                break
+            except Exception as e:
+                failed = classify_ipmi_error(e)
+                if failed.kind != "transient":
+                    mode = []
+                    break
+                if attempt == _ARGV_RETRY_ATTEMPTS - 1:
+                    return failed, False
+                await asyncio.sleep(0.1 * attempt)
+        # A board that does not say its mode is taken to be in the one it was last sent.
+        full = mode == ["01"] if len(mode) == 1 else host in self._full_mode_at
+        if full:
+            return FanWriteResult(True, "ok", None, ""), False
+        return await self.set_fan_mode(host, user, password, True, "supermicro"), True
+
+    async def _at_full_speed(
+        self, host: str, user: str, password: str, argv_list: list[list[str]]
+    ) -> bool:
+        """True when a zone that was given less is at 100%. False also when the BMC does not say."""
+        asked = {args[5]: args[6] for args in argv_list}
+        zone = next(zone for zone, duty in asked.items() if duty != _duty_hex(100))
+        try:
+            out, _err = await self._exec_capture(
+                host, user, password, ["raw", "0x30", "0x70", "0x66", "0x00", zone]
+            )
+        except Exception:
+            return False
+        return out.split() == ["64"]
+
+    async def _set_supermicro_speeds(
+        self, host: str, user: str, password: str, argv_list: list[list[str]]
+    ) -> FanWriteResult:
+        """Send speeds below 100% so that they last: see FULL_MODE_SECONDS."""
+        result, mode_sent = await self._take_supermicro(host, user, password)
+        if not result.ok:
+            return result
+        await self._full_mode_settled(host)
+        result = await self._send_together(host, user, password, argv_list)
+        if not mode_sent:
+            return result
+        for again in (True, False):
+            if not result.ok:
+                return result
+            await asyncio.sleep(READ_BACK_SECONDS)
+            if not await self._at_full_speed(host, user, password, argv_list):
+                return result
+            if again:
+                result = await self._send_together(host, user, password, argv_list)
+        return FanWriteResult(
+            False, "rejected", None, "The BMC puts the fans back to full speed by itself"
+        )
+
+    async def _send_together(
+        self, host: str, user: str, password: str, argv_list: list[list[str]]
+    ) -> FanWriteResult:
+        result = await self._run_series(host, user, password, argv_list)
+        if result.kind == "transient":
+            # A BMC that was busy, or an ipmitool that cannot do it: now one command at a time.
+            result = await self._run_fan_argv(
+                host, user, password, argv_list, _ARGV_RETRY_ATTEMPTS - 1
+            )
+        return result
 
     async def set_fans(
         self, host: str, user: str, password: str, every: int | None,
@@ -892,17 +995,20 @@ class LocalIPMIService(IPMIService):
         vendor = (vendor or "dell").lower()
         if not is_fan_capable(vendor) or (each and not has_fan_controls(vendor)):
             return await super().set_fans(host, user, password, every, each, vendor)  # says why
-        argv_list = build_fan_argv(vendor, "mode", manual=True)
+        speeds = []
         if every is not None:
-            argv_list += build_fan_argv(vendor, "speed", duty=every)
+            speeds += build_fan_argv(vendor, "speed", duty=every)
         for control, duty in (each or {}).items():
-            argv_list += build_fan_argv(vendor, "speed", duty=duty, control=control)
-        result = await self._run_series(host, user, password, argv_list)
-        if result.kind == "transient":
-            # A BMC that was busy, or an ipmitool that cannot do it: now one command at a time.
-            result = await self._run_fan_argv(
-                host, user, password, argv_list, _ARGV_RETRY_ATTEMPTS - 1
-            )
+            speeds += build_fan_argv(vendor, "speed", duty=duty, control=control)
+        supermicro = vendor == "supermicro"
+        # The last speed a zone is given is the one that counts.
+        if supermicro and set({a[5]: a[6] for a in speeds}.values()) - {_duty_hex(100)}:
+            return await self._set_supermicro_speeds(host, user, password, speeds)
+        # Full speed needs no wait: it is what the Full mode of a Supermicro gives anyway.
+        argv_list = build_fan_argv(vendor, "mode", manual=True) + speeds
+        result = await self._send_together(host, user, password, argv_list)
+        if supermicro:
+            self._note_full_mode(host)
         return result
 
     async def set_fan_speed(
@@ -923,6 +1029,8 @@ class LocalIPMIService(IPMIService):
         if not argv_list:
             # Defensive: a fan-capable vendor with no speed argv (none today) is a no-op ok.
             return FanWriteResult(True, "ok", None, "")
+        if vendor == "supermicro" and speed_pct < 100:
+            await self._full_mode_settled(host)
         return await self._run_fan_argv(host, user, password, argv_list)
 
     async def set_fan_speeds(
@@ -932,6 +1040,8 @@ class LocalIPMIService(IPMIService):
             return FanWriteResult(
                 False, "unsupported", None, f"'{vendor}' gives every fan the same speed"
             )
+        if vendor.lower() == "supermicro" and min(speeds.values(), default=100) < 100:
+            await self._full_mode_settled(host)
         for control, duty in speeds.items():
             argv_list = build_fan_argv(vendor, "speed", duty=duty, control=control)
             result = await self._run_fan_argv(host, user, password, argv_list)
